@@ -220,7 +220,25 @@ nonisolated enum Changelog {
   /// literal, and this one is releases of sections of entries of strings — the
   /// exact shape that turns into a multi-second type-check with no diagnostic.
   // swift-format-ignore
-  static let releases: [Release] = [v1_45_0, v1_44_1, v1_44_0, v1_43_0, v1_42_0]
+  static let releases: [Release] = [v1_45_1, v1_45_0, v1_44_1, v1_44_0, v1_43_0]
+
+  // swift-format-ignore
+  private static let v1_45_1: Release = Release(
+    version: "1.45.1",
+    date: "2026-11-28",
+    sections: [
+      Section(
+        name: "Fixed",
+        lead: [],
+        entries: [
+          Entry(
+            ordinal: 0,
+            headline: "Configure no longer resets what you set on Cupertino's entries.",
+            body: [
+              "Pressing Configure or Update rewrote each Cupertino entry whole, so a server you had switched off in your client (`disabled: true`, which `agy mcp disable` writes, or Codex's `enabled = false`) came back on, and a timeout or tool list you had added went. Only the keys Cupertino writes are replaced now; switching between HTTP and the bridge still leaves nothing of the old shape. In Codex's `config.toml`, a setting Cupertino could not write back as it was, such as a decimal timeout, is refused by line rather than dropped.",
+            ]),
+        ]),
+    ])
 
   // swift-format-ignore
   private static let v1_45_0: Release = Release(
@@ -345,48 +363,11 @@ nonisolated enum Changelog {
         ]),
     ])
 
-  // swift-format-ignore
-  private static let v1_42_0: Release = Release(
-    version: "1.42.0",
-    date: "2026-11-17",
-    sections: [
-      Section(
-        name: "Changed",
-        lead: [],
-        entries: [
-          Entry(
-            ordinal: 0,
-            headline: "Driving behind your apps says you can keep working.",
-            body: [
-              "A Desktop session that only reaches an app behind the one you are using, through a Debug build's driving channel or an Accessibility press, menu press, row select, value write or focus, now shows a blue card: \"Cupertino is using Filiation. Behind your apps. You can keep working.\" It used to ask you not to use the keyboard or mouse, though nothing it did could reach either. The first call that posts input to the session, brings an app forward, or types by posting keys, and the driven app coming in front, turn it into the orange hands-off card until the session ends. It never turns back. Those background calls are no longer held for a countdown or a question while you type, and the Simulator's `press` behind your apps works the same way. `apple_desktop_diagnostics` says which card is up, and the server's instructions tell agents how to keep a session blue.",
-            ]),
-        ]),
-    ])
-
   /// Work that is written down but not shipped.
   ///
   /// `nil` in any tagged build: CI asserts the CHANGELOG's head section is the
   /// tag's version, so there is no `[Unreleased]` left to emit by then. The
   /// pane shows it in debug builds only, where it is true of what is running.
-  // swift-format-ignore
-  private static let unreleasedRelease: Release = Release(
-    version: "Unreleased",
-    date: "",
-    sections: [
-      Section(
-        name: "Fixed",
-        lead: [],
-        entries: [
-          Entry(
-            ordinal: 0,
-            headline: "Configure no longer resets what you set on Cupertino's entries.",
-            body: [
-              "Pressing Configure or Update rewrote each Cupertino entry whole, so a server you had switched off in your client (`disabled: true`, which `agy mcp disable` writes, or Codex's `enabled = false`) came back on, and a timeout or tool list you had added went. Only the keys Cupertino writes are replaced now; switching between HTTP and the bridge still leaves nothing of the old shape. In Codex's `config.toml`, a setting Cupertino could not write back as it was, such as a decimal timeout, is refused by line rather than dropped.",
-            ]),
-        ]),
-    ])
-
-  // swift-format-ignore
-  static let unreleased: Release? = unreleasedRelease
+  static let unreleased: Release? = nil
   // </generated:changelog>
 }
