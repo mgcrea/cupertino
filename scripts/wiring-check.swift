@@ -106,6 +106,7 @@ struct WiringCheck {
     allowlistRecognisesBastion()
     allowlistJudgesHTTPEntriesByURL()
     unrelatedKeysSurvive()
+    configureKeepsTheUsersOwnKeys()
     rootKeyIsReal()
     legacyMigratesOnlyWhenOurs()
     staleIsDecidedByCommand()
@@ -141,6 +142,7 @@ struct WiringCheck {
     tomlDuplicateKeyIsImpossible()
     tomlBackupAtomicityAndMode()
     tomlStaleWriteIsRefused()
+    tomlConfigureKeepsTheUsersOwnKeys()
     // `ClientWiring` itself, against a scratch home. See wiring-check-http.swift.
     httpChecks()
 
@@ -1466,6 +1468,81 @@ struct WiringCheck {
     SHA = "9230e2bd"
 
     """
+
+  /// An entry of ours rewritten by Configure keeps what somebody or some client added to it,
+  /// and loses every key of its old shape. `agy mcp disable` writes `disabled: true` beside our
+  /// keys, and a Configure used to switch that server back on.
+  static func configureKeepsTheUsersOwnKeys() {
+    print("\nConfigure keeps what the user added to an entry of ours")
+    var ours = entries()["cupertino-mail"] ?? [:]
+    ours["disabled"] = true
+    ours["timeout"] = 30
+    let root: [String: Any] = ["mcpServers": ["cupertino-mail": ours]]
+    let again = ClientWiringMerge.merged(
+      into: root, rootKey: "mcpServers", entries: entries(), legacy: [:], remove: [])
+    let mail = (again["mcpServers"] as? [String: Any])?["cupertino-mail"] as? [String: Any]
+    check("disabled survives", mail?["disabled"] as? Bool == true)
+    check("and the timeout", mail?["timeout"] as? Int == 30)
+    check("while our keys are rewritten", mail?["command"] as? String == bridge)
+
+    let http: [String: Any] = [
+      "type": "http", "url": "http://127.0.0.1:8830/s/mail",
+      "headers": ["Authorization": "Bearer t"],
+    ]
+    let switched = ClientWiringMerge.merged(
+      into: root, rootKey: "mcpServers", entries: ["cupertino-mail": http], legacy: [:],
+      remove: [])
+    let moved = (switched["mcpServers"] as? [String: Any])?["cupertino-mail"] as? [String: Any]
+    check(
+      "a switch to HTTP leaves no key of the bridge's shape",
+      moved?["command"] == nil && moved?["args"] == nil && moved?["url"] != nil)
+    check("and still keeps disabled", moved?["disabled"] as? Bool == true)
+
+    let theirs: [String: Any] = [
+      "mcpServers": ["cupertino-mail": ["command": "/bin/theirs", "x": 1]]
+    ]
+    let forced = ClientWiringMerge.merged(
+      into: theirs, rootKey: "mcpServers", entries: entries(), legacy: [:], remove: [])
+    let replaced = (forced["mcpServers"] as? [String: Any])?["cupertino-mail"] as? [String: Any]
+    check("somebody else's entry is replaced whole, nothing of it carried", replaced?["x"] == nil)
+  }
+
+  /// The TOML half: our block is re-rendered, so what it carries has to be something the
+  /// scanner read and the renderer can write back, and anything else is refused by line.
+  static func tomlConfigureKeepsTheUsersOwnKeys() {
+    print("\nConfigure keeps what the user added to a Codex block of ours")
+    let text = """
+      model = "o3"
+
+      [mcp_servers.cupertino-mail]
+      command = "\(bridge)"
+      args = ["--server=mail"]
+      enabled = false
+      startup_timeout_sec = 20
+      enabled_tools = ["list_messages"]
+      """
+    guard let doc = scanned(text) else { return check("the fixture scans", false) }
+    let carried = try? ClientWiringMerge.carried(doc, upserting: tomlEntries(["mail"]))
+    let block = carried.flatMap {
+      scanned(WiringTOML.spliced(doc, removing: [], upserting: $0))
+    }?.tables["cupertino-mail"]?.value
+    check("enabled = false survives", block?["enabled"] as? Bool == false)
+    check("and the timeout", block?["startup_timeout_sec"] as? Int == 20)
+    check("and the tool list", block?["enabled_tools"] as? [String] == ["list_messages"])
+
+    for (label, extra) in [
+      ("a float it cannot read back", "\ntool_timeout_sec = 60.5\n"),
+      ("a float beside a readable dotted sibling", "\ntools.a = \"keep\"\ntools.b = 1.5\n"),
+    ] {
+      var refused = false
+      if let doc = scanned(text + extra) {
+        do { _ = try ClientWiringMerge.carried(doc, upserting: tomlEntries(["mail"])) } catch {
+          refused = true
+        }
+      }
+      check("\(label) is refused, not dropped", refused)
+    }
+  }
 
   static func scanned(_ text: String) -> WiringTOML.Document? {
     try? WiringTOML.scan(text)

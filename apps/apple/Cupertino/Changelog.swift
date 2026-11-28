@@ -368,6 +368,25 @@ nonisolated enum Changelog {
   /// `nil` in any tagged build: CI asserts the CHANGELOG's head section is the
   /// tag's version, so there is no `[Unreleased]` left to emit by then. The
   /// pane shows it in debug builds only, where it is true of what is running.
-  static let unreleased: Release? = nil
+  // swift-format-ignore
+  private static let unreleasedRelease: Release = Release(
+    version: "Unreleased",
+    date: "",
+    sections: [
+      Section(
+        name: "Fixed",
+        lead: [],
+        entries: [
+          Entry(
+            ordinal: 0,
+            headline: "Configure no longer resets what you set on Cupertino's entries.",
+            body: [
+              "Pressing Configure or Update rewrote each Cupertino entry whole, so a server you had switched off in your client (`disabled: true`, which `agy mcp disable` writes, or Codex's `enabled = false`) came back on, and a timeout or tool list you had added went. Only the keys Cupertino writes are replaced now; switching between HTTP and the bridge still leaves nothing of the old shape. In Codex's `config.toml`, a setting Cupertino could not write back as it was, such as a decimal timeout, is refused by line rather than dropped.",
+            ]),
+        ]),
+    ])
+
+  // swift-format-ignore
+  static let unreleased: Release? = unreleasedRelease
   // </generated:changelog>
 }

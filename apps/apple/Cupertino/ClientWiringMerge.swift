@@ -177,6 +177,42 @@ nonisolated enum ClientWiringMerge {
   }
 
   // MARK: - Merging
+  /// `entry`, written at a key that holds `existing`.
+  ///
+  /// Over an entry of ours, only the keys Cupertino writes (swift-mcp-kit's
+  /// `WiringMerge.ownedKeys`: the HTTP shape's and the bridge's) are replaced, so
+  /// switching transport leaves nothing of the old shape and everything else
+  /// stays: `disabled: true` from `agy mcp disable`, a timeout somebody set. A
+  /// Configure used to write the entry whole and switch such a server back on.
+  /// Anything else at this key is replaced whole, which a Configure has already
+  /// refused unless forced.
+  static func overlaid(_ entry: [String: Any], on existing: Any?) -> [String: Any] {
+    guard let existing = existing as? [String: Any], isOurs(existing) else { return entry }
+    return existing.filter { !WiringMerge.ownedKeys.contains($0.key) }
+      .merging(entry) { _, new in new }
+  }
+
+  /// `entries`, each laid over the Codex block of ours it replaces: `overlaid`'s
+  /// rule for a file that is re-rendered block by block rather than merged.
+  ///
+  /// What is carried has to be something the scanner read and the renderer can
+  /// write back, so swift-mcp-kit's `WiringTOML.checkCarriable` refuses, by line,
+  /// a block that would lose anything else (a float, a datetime, a multi-line
+  /// string) rather than drop it without a word.
+  static func carried(
+    _ document: WiringTOML.Document, upserting entries: [String: [String: Any]]
+  ) throws -> [String: [String: Any]] {
+    var out: [String: [String: Any]] = [:]
+    for (name, entry) in entries {
+      guard let table = document.tables[name], isOurs(table.value) else {
+        out[name] = entry
+        continue
+      }
+      try WiringTOML.checkCarriable(document, name: name, entry: entry)
+      out[name] = overlaid(entry, on: table.value)
+    }
+    return out
+  }
 
   /// Merge our servers in, leaving everything else untouched.
   ///
@@ -195,7 +231,7 @@ nonisolated enum ClientWiringMerge {
     var root = root
     var servers = root[rootKey] as? [String: Any] ?? [:]
     for (key, entry) in entries {
-      servers[key] = entry
+      servers[key] = overlaid(entry, on: servers[key])
       if let previous = legacy[key], isOurs(servers[previous]) {
         servers.removeValue(forKey: previous)
       }

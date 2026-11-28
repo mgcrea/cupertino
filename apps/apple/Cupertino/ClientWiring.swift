@@ -1230,8 +1230,11 @@ enum ClientWiring {
         guard let table = document.tables[name] else { return false }
         return ClientWiringMerge.isOurs(table.value)
       }
+      // Over our own blocks, so a key somebody added to one comes through the
+      // re-render, or the write is refused by line rather than dropping it.
       let text = WiringTOML.spliced(
-        document, removing: Set(ours), upserting: upserting)
+        document, removing: Set(ours),
+        upserting: try ClientWiringMerge.carried(document, upserting: upserting))
       guard text != document.text else { return .unchanged }
       // A token in the file before or after, as the JSON path decides it.
       let holdsToken =
