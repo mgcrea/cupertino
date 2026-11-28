@@ -34,7 +34,7 @@ whether the app may rewrite it wholesale.
 marketing page, and the two are kept in step by hand.
 
 Seven are strict JSON holding nothing but data, so they are serialised from a dictionary. The eighth
-is not, and `ClientWiringTOML` is the answer: it locates the lines that hold MCP servers, replaces
+is not, and swift-mcp-kit's `WiringTOML` is the answer: it locates the lines that hold MCP servers, replaces
 those, and quotes every other byte of the file verbatim. A wire against the real config produces a
 `diff` with one hunk in it, and that hunk is a pure addition.
 
@@ -501,15 +501,17 @@ writing there would name an absolute path into an app bundle that differs per ma
 
 ## Tests
 
-`make wiring-check` compiles `ClientWiringMerge.swift`, `ClientWiringTOML.swift` and
-`ClientWiring.swift` beside `scripts/wiring-check.swift` with one `swiftc` invocation and runs the
-result. `make wiring-check-real` runs the same binary over the real configs on this Mac,
+`make wiring-check` compiles `ClientWiringMerge.swift` and `ClientWiring.swift` beside
+`scripts/wiring-check.swift` with one `swiftc` invocation and runs the result. The TOML splice and
+the file I/O beneath them are swift-mcp-kit's `MCPKitWiring`, which `make kit-wiring-module` builds
+first, at the version `Package.resolved` pins and with testing on, so the check can read the
+splice's spans and watch a file's mode at the swap. `make wiring-check-real` runs the same binary over the real configs on this Mac,
 read-only, and asserts the same guarantees against shapes nobody thought to fixture: 77 unrelated
 top-level keys, 101 project blocks, an entry that is a bare string, and a 248-line `config.toml`
 that a wire and an unwire have to give back byte-for-byte. A file that is not on this Mac is
 skipped rather than failed, so it is a developer target and not a CI one.
 
-`ClientWiringMerge` imports nothing but Foundation and reads only `Surface`'s table of ids, so the
+`ClientWiringMerge` imports nothing but Foundation and `MCPKitWiring` and reads only `Surface`'s table of ids, so the
 half that touches somebody else's file is testable in a project with no test target.
 `ClientWiring`, the policy on top of it (which client gets which transport, when a token is written
 and when it is revoked), is compiled against the stand-ins in `scripts/wiring-check-app.swift`:

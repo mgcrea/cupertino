@@ -1,5 +1,9 @@
 import Foundation
 
+// The file I/O, its modes and the Codex TOML splice are swift-mcp-kit's, built by `make
+// kit-wiring-module` with testing on, so the scanner's spans and the swap can be checked.
+@testable import MCPKitWiring
+
 /// Asserts the properties `ClientWiringMerge` promises about somebody else's
 /// config file.
 ///
@@ -174,7 +178,7 @@ struct WiringCheck {
     guard FileManager.default.fileExists(atPath: url.path) else {
       return print("  skip (not on this Mac)")
     }
-    guard let before = try? ClientWiringMerge.readJSON(url) else {
+    guard let before = try? WiringFile.readJSON(url) else {
       return check("reads as a JSON object", false)
     }
 
@@ -487,7 +491,7 @@ struct WiringCheck {
       let url = dir.appendingPathComponent("\(label.replacingOccurrences(of: " ", with: "-")).json")
       try? body.write(to: url, atomically: true, encoding: .utf8)
       var threw = false
-      do { _ = try ClientWiringMerge.readJSON(url) } catch { threw = true }
+      do { _ = try WiringFile.readJSON(url) } catch { threw = true }
       check("\(label) throws", threw)
       check(
         "\(label) left on disk untouched",
@@ -498,7 +502,7 @@ struct WiringCheck {
     // but never written to it is a config we can safely start from.
     let empty = dir.appendingPathComponent("empty.json")
     try? "".write(to: empty, atomically: true, encoding: .utf8)
-    check("an empty file reads as {}", (try? ClientWiringMerge.readJSON(empty))?.isEmpty == true)
+    check("an empty file reads as {}", (try? WiringFile.readJSON(empty))?.isEmpty == true)
   }
 
   /// An empty file is also what a config looks like halfway through another
@@ -519,7 +523,7 @@ struct WiringCheck {
     }
     check(
       "a JSON config that fills in a moment later is read as what it became",
-      (try? ClientWiringMerge.readJSON(json))?["theirs"] as? Int == 1)
+      (try? WiringFile.readJSON(json))?["theirs"] as? Int == 1)
 
     // Codex's config.toml is read by its own function and has the same race.
     let toml = dir.appendingPathComponent("config.toml")
@@ -529,12 +533,12 @@ struct WiringCheck {
     }
     check(
       "and so is a TOML one",
-      names(try? ClientWiringTOML.read(toml)) == ["theirs"])
+      names(try? WiringTOML.read(toml)) == ["theirs"])
 
     try? Data().write(to: json)
     check(
       "a file that stays empty is still an empty config",
-      (try? ClientWiringMerge.readJSON(json))?.isEmpty == true)
+      (try? WiringFile.readJSON(json))?.isEmpty == true)
   }
 
   /// A config that is a symlink into somebody's dotfiles repository.
@@ -555,13 +559,13 @@ struct WiringCheck {
     try? Data(#"{"old":true}"#.utf8).write(to: real)
     try? fm.createSymbolicLink(at: link, withDestinationURL: real)
 
-    let stamp = ClientWiringMerge.stamp(of: link)
+    let stamp = WiringFile.stamp(of: link)
     var backup: URL?
     var threw: Error?
     do {
-      backup = try ClientWiringMerge.write(
+      backup = try WiringFile.write(
         Data(#"{"new":true}"#.utf8), to: link, backupSuffix: "cupertino-backup",
-        expecting: stamp)
+        expecting: stamp, protection: .plain(newFileMode: nil))
     } catch {
       threw = error
     }
@@ -584,11 +588,11 @@ struct WiringCheck {
       backup?.deletingLastPathComponent().standardizedFileURL.path
         == root.standardizedFileURL.path)
 
-    let before = ClientWiringMerge.stamp(of: link)
+    let before = WiringFile.stamp(of: link)
     try? Data(#"{"changed by someone else":true,"padding":"xxxxxxxx"}"#.utf8).write(to: real)
     check(
       "a change to the file behind the link moves its stamp",
-      ClientWiringMerge.stamp(of: link) != before)
+      WiringFile.stamp(of: link) != before)
   }
 
   // MARK: - 7. Backup kept, no temp files left behind
@@ -604,7 +608,7 @@ struct WiringCheck {
     let before = "{\n  \"theme\" : \"dark\"\n}\n"
     try? before.write(to: config, atomically: true, encoding: .utf8)
 
-    guard let root = try? ClientWiringMerge.readJSON(config) else {
+    guard let root = try? WiringFile.readJSON(config) else {
       return check("fixture reads back", false)
     }
     let merged = ClientWiringMerge.merged(
@@ -615,7 +619,7 @@ struct WiringCheck {
     check(
       "backup holds the pre-merge bytes",
       backup.flatMap { try? String(contentsOf: $0, encoding: .utf8) } == before)
-    check("config was replaced", (try? ClientWiringMerge.readJSON(config))?["mcpServers"] != nil)
+    check("config was replaced", (try? WiringFile.readJSON(config))?["mcpServers"] != nil)
 
     let left = (try? fm.contentsOfDirectory(atPath: dir.path)) ?? []
     check("no .tmp left behind", !left.contains { $0.hasSuffix(".tmp") })
@@ -665,7 +669,7 @@ struct WiringCheck {
 
     // `switchedOff` is a surface turned off since: not written, and pruned.
     func configure(switchedOff: String? = nil) -> ClientWiringMerge.WriteOutcome? {
-      guard let root = try? ClientWiringMerge.readJSON(config) else { return nil }
+      guard let root = try? WiringFile.readJSON(config) else { return nil }
       let merged = ClientWiringMerge.merged(
         into: root, rootKey: "mcpServers", entries: entries().filter { $0.key != switchedOff },
         legacy: legacy, remove: Set([switchedOff].compactMap { $0 }))
@@ -685,7 +689,7 @@ struct WiringCheck {
     // The client rewrote the file its own way: compact, keys in its own order.
     // The same config, so the same answer — and its formatting is not ours to
     // re-sort.
-    guard let root = try? ClientWiringMerge.readJSON(config),
+    guard let root = try? WiringFile.readJSON(config),
       let compact = try? JSONSerialization.data(withJSONObject: root),
       let reformatted = String(data: compact, encoding: .utf8)
     else { return check("fixture reformats", false) }
@@ -774,12 +778,12 @@ struct WiringCheck {
     let data = try! JSONSerialization.data(withJSONObject: existing, options: [.prettyPrinted])
     try! data.write(to: config)
 
-    let root = try! ClientWiringMerge.readJSON(config)
+    let root = try! WiringFile.readJSON(config)
     let merged = ClientWiringMerge.merged(
       into: root, rootKey: "mcpServers", entries: entries("/A/bridge"), legacy: legacy, remove: [])
     _ = try! ClientWiringMerge.write(merged, to: config, backupSuffix: "cupertino-backup")
 
-    let after = try! ClientWiringMerge.readJSON(config)
+    let after = try! WiringFile.readJSON(config)
     let servers = after["mcpServers"] as! [String: Any]
     check("the repo's own server survives", servers["postgres"] != nil)
     check("every surface was added", surfaces.allSatisfy { servers["cupertino-\($0.id)"] != nil })
@@ -802,8 +806,8 @@ struct WiringCheck {
     let config = dir.appendingPathComponent("mcp.json")
     try? "{\"theme\":\"dark\"}".write(to: config, atomically: true, encoding: .utf8)
 
-    let before = ClientWiringMerge.stamp(of: config)
-    let root = (try? ClientWiringMerge.readJSON(config)) ?? [:]
+    let before = WiringFile.stamp(of: config)
+    let root = (try? WiringFile.readJSON(config)) ?? [:]
     let merged = ClientWiringMerge.merged(
       into: root, rootKey: "mcpServers", entries: entries(), legacy: legacy, remove: [])
 
@@ -815,12 +819,12 @@ struct WiringCheck {
     do {
       _ = try ClientWiringMerge.write(
         merged, to: config, backupSuffix: "cupertino-backup", expecting: before)
-    } catch ClientWiringMerge.WriteError.changedUnderneath(_) {
+    } catch WiringFile.WriteError.changedUnderneath(_) {
       refused = true
     } catch {
     }
     check("a changed file is refused", refused)
-    let after = (try? ClientWiringMerge.readJSON(config)) ?? [:]
+    let after = (try? WiringFile.readJSON(config)) ?? [:]
     check("their write survived", after["numStartups"] as? Int == 9)
     check("nothing of ours was written", after["mcpServers"] == nil)
     check(
@@ -828,28 +832,28 @@ struct WiringCheck {
       !fm.fileExists(atPath: config.appendingPathExtension("cupertino-backup").path))
 
     // The retry's second pass: a stamp taken after their write goes through.
-    let fresh = ClientWiringMerge.stamp(of: config)
+    let fresh = WiringFile.stamp(of: config)
     let second = try? ClientWiringMerge.write(
       ClientWiringMerge.merged(
-        into: try! ClientWiringMerge.readJSON(config), rootKey: "mcpServers",
+        into: try! WiringFile.readJSON(config), rootKey: "mcpServers",
         entries: entries(), legacy: legacy, remove: []),
       to: config, backupSuffix: "cupertino-backup", expecting: fresh)
     check("a current stamp writes", second != nil)
-    let final = (try? ClientWiringMerge.readJSON(config)) ?? [:]
+    let final = (try? WiringFile.readJSON(config)) ?? [:]
     check("their key is still there", final["numStartups"] as? Int == 9)
     check("and ours arrived", (final["mcpServers"] as? [String: Any])?["cupertino-mail"] != nil)
 
     // A file that does not exist yet is a precondition of its own, and one that
     // appears in the window has to be caught the same way.
     let unborn = dir.appendingPathComponent("nothing-here.json")
-    let absent = ClientWiringMerge.stamp(of: unborn)
+    let absent = WiringFile.stamp(of: unborn)
     check("a missing file stamps as absent", absent == .absent)
     try? "{}".write(to: unborn, atomically: true, encoding: .utf8)
     var caught = false
     do {
       _ = try ClientWiringMerge.write(
         ["mcpServers": [:]], to: unborn, backupSuffix: "cupertino-backup", expecting: absent)
-    } catch ClientWiringMerge.WriteError.changedUnderneath(_) {
+    } catch WiringFile.WriteError.changedUnderneath(_) {
       caught = true
     } catch {
     }
@@ -1463,20 +1467,20 @@ struct WiringCheck {
 
     """
 
-  static func scanned(_ text: String) -> ClientWiringTOML.Document? {
-    try? ClientWiringTOML.scan(text)
+  static func scanned(_ text: String) -> WiringTOML.Document? {
+    try? WiringTOML.scan(text)
   }
 
   /// A server's spans as 1-based inclusive line pairs, for readable checks.
-  static func spans(_ document: ClientWiringTOML.Document, _ name: String) -> [[Int]] {
+  static func spans(_ document: WiringTOML.Document, _ name: String) -> [[Int]] {
     (document.tables[name]?.ranges ?? []).map { [$0.lowerBound + 1, $0.upperBound] }
   }
 
-  static func line(_ document: ClientWiringTOML.Document, _ index: Int) -> String {
+  static func line(_ document: WiringTOML.Document, _ index: Int) -> String {
     index < document.lines.count ? String(document.text[document.lines[index]]) : ""
   }
 
-  static func names(_ document: ClientWiringTOML.Document?) -> [String] {
+  static func names(_ document: WiringTOML.Document?) -> [String] {
     (document?.tables.keys.map { $0 } ?? []).sorted()
   }
 
@@ -1663,7 +1667,7 @@ struct WiringCheck {
     print("\nShapes this refuses rather than guesses at")
     func refuses(_ label: String, _ text: String) {
       var threw = false
-      do { _ = try ClientWiringTOML.scan(text) } catch { threw = true }
+      do { _ = try WiringTOML.scan(text) } catch { threw = true }
       check(label, threw)
     }
 
@@ -1684,7 +1688,7 @@ struct WiringCheck {
         try? Data([0xFF, 0xFE, 0x00]).write(to: url)
         defer { try? FileManager.default.removeItem(at: url) }
         do {
-          _ = try ClientWiringTOML.read(url)
+          _ = try WiringTOML.read(url)
           return false
         } catch {
           return true
@@ -1695,7 +1699,7 @@ struct WiringCheck {
       "a refusal names the line, because the remedy is a person looking at it",
       {
         do {
-          _ = try ClientWiringTOML.scan("model = \"x\"\n[mcp_servers]\nfoo.bar = 1\n")
+          _ = try WiringTOML.scan("model = \"x\"\n[mcp_servers]\nfoo.bar = 1\n")
           return false
         } catch {
           return error.localizedDescription.contains("line 3")
@@ -1712,7 +1716,7 @@ struct WiringCheck {
   /// What Cupertino would write, which is where this port diverges from the one
   /// it came from: Cupertino hands Codex a loopback `url` and a bearer header, and
   /// this hands it the same stdio `command` and `args` every other client gets.
-  /// Neither `ClientWiringTOML` nor `ClientWiringMerge` can tell, which is the
+  /// Neither `WiringTOML` nor `ClientWiringMerge` can tell, which is the
   /// property the port rests on — so these assertions are about the splicer and
   /// not about the shape being spliced.
   static func tomlEntry(_ id: String) -> [String: Any] {
@@ -1725,7 +1729,7 @@ struct WiringCheck {
 
   static func wire(_ text: String, _ ids: [String] = ["mail", "notes"]) -> String? {
     guard let doc = scanned(text) else { return nil }
-    return ClientWiringTOML.spliced(doc, removing: [], upserting: tomlEntries(ids))
+    return WiringTOML.spliced(doc, removing: [], upserting: tomlEntries(ids))
   }
 
   static func unwire(_ text: String, _ ids: [String] = ["mail", "notes"]) -> String? {
@@ -1737,7 +1741,7 @@ struct WiringCheck {
   /// prefix; this takes names and adds nothing.
   static func unwireRaw(_ text: String, _ names: [String]) -> String? {
     guard let doc = scanned(text) else { return nil }
-    return ClientWiringTOML.spliced(doc, removing: Set(names), upserting: [:])
+    return WiringTOML.spliced(doc, removing: Set(names), upserting: [:])
   }
 
   /// The headline claim: a wire adds lines and changes none.
@@ -1913,7 +1917,7 @@ struct WiringCheck {
   /// shape and the escaping it has to survive.
   static func tomlRendersOnlyOurOwnShape() {
     print("\nWhat a rendered TOML block says")
-    let block = ClientWiringTOML.render(
+    let block = WiringTOML.render(
       name: "cupertino-notes", entry: tomlEntry("notes"), newline: "\n")
     check("it is a table header for the server", block.hasPrefix("[mcp_servers.cupertino-notes]\n"))
     check(
@@ -1947,7 +1951,7 @@ struct WiringCheck {
 
     // A token is a secret Cupertino did not choose the alphabet of.
     let hostile = "a\"b\\c\nd\te"
-    let escaped = ClientWiringTOML.render(
+    let escaped = WiringTOML.render(
       name: "a", entry: ["url": "http://x/", "http_headers": ["Authorization": hostile]],
       newline: "\n")
     check(
@@ -1955,7 +1959,7 @@ struct WiringCheck {
       ((scanned(escaped)?.tables["a"]?.value["http_headers"] as? [String: Any])?["Authorization"]
         as? String) == hostile)
 
-    let odd = ClientWiringTOML.render(name: "my server", entry: ["url": "http://x/"], newline: "\n")
+    let odd = WiringTOML.render(name: "my server", entry: ["url": "http://x/"], newline: "\n")
     check("a name needing quotes is quoted", odd.hasPrefix("[mcp_servers.\"my server\"]"))
     check("and comes back unquoted", scanned(odd)?.tables["my server"] != nil)
   }
@@ -2018,7 +2022,7 @@ struct WiringCheck {
       }
       // Write over everything, including a key somebody else owns -- the shape
       // `force` produces, and the one most able to duplicate a name.
-      let out = ClientWiringTOML.spliced(doc, removing: [], upserting: tomlEntries())
+      let out = WiringTOML.spliced(doc, removing: [], upserting: tomlEntries())
       guard let rescanned = scanned(out) else {
         check("\(label): the result still scans", false)
         continue
@@ -2053,12 +2057,13 @@ struct WiringCheck {
     let config = directory.appendingPathComponent("config.toml")
     try? codexConfig.write(to: config, atomically: true, encoding: .utf8)
 
-    guard let document = try? ClientWiringTOML.read(config) else {
+    guard let document = try? WiringTOML.read(config) else {
       return check("the fixture reads back", false)
     }
-    let text = ClientWiringTOML.spliced(document, removing: [], upserting: tomlEntries())
-    let backup = try? ClientWiringMerge.write(
-      Data(text.utf8), to: config, backupSuffix: "cupertino-backup")
+    let text = WiringTOML.spliced(document, removing: [], upserting: tomlEntries())
+    let backup = try? WiringFile.write(
+      Data(text.utf8), to: config, backupSuffix: "cupertino-backup",
+      protection: .plain(newFileMode: nil))
 
     check("a backup was made", backup != nil)
     check(
@@ -2069,7 +2074,7 @@ struct WiringCheck {
       (try? String(contentsOf: config, encoding: .utf8)) == text)
     check(
       "and it reads back with our entries in it",
-      names(try? ClientWiringTOML.read(config))
+      names(try? WiringTOML.read(config))
         == ["computer-use", "cupertino-mail", "cupertino-notes", "node_repl"])
 
     let mode = (try? fm.attributesOfItem(atPath: config.path))?[.posixPermissions] as? NSNumber
@@ -2086,15 +2091,16 @@ struct WiringCheck {
 
     // A `~/.codex` that does not exist yet is the ordinary first-run case.
     let fresh = directory.appendingPathComponent("nested/.codex/config.toml")
-    let blocks = ClientWiringTOML.spliced(
-      ClientWiringTOML.empty, removing: [], upserting: tomlEntries())
-    let none = try? ClientWiringMerge.write(
-      Data(blocks.utf8), to: fresh, backupSuffix: "cupertino-backup")
+    let blocks = WiringTOML.spliced(
+      WiringTOML.empty, removing: [], upserting: tomlEntries())
+    let none = try? WiringFile.write(
+      Data(blocks.utf8), to: fresh, backupSuffix: "cupertino-backup",
+      protection: .plain(newFileMode: nil))
     check("no backup for a file that did not exist", none == nil)
     check("parent directories created", fm.fileExists(atPath: fresh.path))
     check(
       "and the new file is exactly our blocks",
-      names(try? ClientWiringTOML.read(fresh)) == ["cupertino-mail", "cupertino-notes"])
+      names(try? WiringTOML.read(fresh)) == ["cupertino-mail", "cupertino-notes"])
   }
 
   /// The `wiring-check-real` half for a TOML config.
@@ -2104,9 +2110,9 @@ struct WiringCheck {
   /// holds the ones nobody would have invented.
   static func realTOMLFileSurvives(_ url: URL) {
     print("\n\(url.path)")
-    let document: ClientWiringTOML.Document
+    let document: WiringTOML.Document
     do {
-      document = try ClientWiringTOML.read(url)
+      document = try WiringTOML.read(url)
     } catch {
       return check("it scans (\(error.localizedDescription))", false)
     }
@@ -2117,21 +2123,29 @@ struct WiringCheck {
     check(
       "\(document.tables.count) servers found, \(theirs.count) of them not ours", true)
 
-    let written = tomlEntries()
-    let out = ClientWiringTOML.spliced(document, removing: [], upserting: written)
+    // Under names the file does not hold yet. A config already wired holds `cupertino-mail`,
+    // and removing that again takes out the person's own block, so the round trip could only
+    // pass on a Mac Cupertino never wired.
+    let written = Dictionary(
+      uniqueKeysWithValues: tomlEntries().map { key, entry in
+        var name = "\(key)-check"
+        while document.tables[name] != nil { name += "-x" }
+        return (name, entry)
+      })
+    let out = WiringTOML.spliced(document, removing: [], upserting: written)
 
     // The claim, against a file nobody wrote for a test.
     check(
       "taking our blocks back out gives the file back, to the byte",
-      ClientWiringTOML.spliced(
-        try! ClientWiringTOML.scan(out), removing: Set(written.keys), upserting: [:])
+      WiringTOML.spliced(
+        try! WiringTOML.scan(out), removing: Set(written.keys), upserting: [:])
         == document.text)
     check(
       "wiring it twice changes nothing the second time",
-      ClientWiringTOML.spliced(
-        try! ClientWiringTOML.scan(out), removing: [], upserting: written) == out)
+      WiringTOML.spliced(
+        try! WiringTOML.scan(out), removing: [], upserting: written) == out)
 
-    let rescanned = try? ClientWiringTOML.scan(out)
+    let rescanned = try? WiringTOML.scan(out)
     check("the result still scans", rescanned != nil)
     check(
       "every server it held is still there",
@@ -2167,11 +2181,11 @@ struct WiringCheck {
     let config = directory.appendingPathComponent("config.toml")
     try? codexConfig.write(to: config, atomically: true, encoding: .utf8)
 
-    let before = ClientWiringMerge.stamp(of: config)
-    guard let document = try? ClientWiringTOML.read(config) else {
+    let before = WiringFile.stamp(of: config)
+    guard let document = try? WiringTOML.read(config) else {
       return check("the fixture reads back", false)
     }
-    let text = ClientWiringTOML.spliced(document, removing: [], upserting: tomlEntries())
+    let text = WiringTOML.spliced(document, removing: [], upserting: tomlEntries())
 
     // The ChatGPT app rewrites the file while the splice is being computed.
     let theirs = codexConfig + "\n[mcp_servers.something_new]\ncommand = \"npx\"\n"
@@ -2179,9 +2193,10 @@ struct WiringCheck {
 
     var refused = false
     do {
-      _ = try ClientWiringMerge.write(
-        Data(text.utf8), to: config, backupSuffix: "cupertino-backup", expecting: before)
-    } catch ClientWiringMerge.WriteError.changedUnderneath(_) {
+      _ = try WiringFile.write(
+        Data(text.utf8), to: config, backupSuffix: "cupertino-backup", expecting: before,
+        protection: .plain(newFileMode: nil))
+    } catch WiringFile.WriteError.changedUnderneath(_) {
       refused = true
     } catch {
     }
@@ -2191,7 +2206,7 @@ struct WiringCheck {
       (try? String(contentsOf: config, encoding: .utf8)) == theirs)
     check(
       "and the splice that would have dropped it never landed",
-      names(try? ClientWiringTOML.read(config)) == [
+      names(try? WiringTOML.read(config)) == [
         "computer-use", "node_repl", "something_new",
       ])
   }

@@ -12,6 +12,21 @@ signed macOS app. GitHub release notes are generated from commits; this file is 
 summary.
 <!-- </generated:version> -->
 
+## [Unreleased]
+
+### Internal
+
+- **The Codex TOML splice, the config file I/O and the client catalog come from swift-mcp-kit.**
+  `ClientWiringTOML` is gone, and with it a copy that had fallen behind Bastion's: the kit's
+  `WiringTOML` refuses `mcp_servers` defined at the top of `config.toml` (an inline table there
+  made a wire write TOML Codex cannot read), refuses a server whose value spans lines, and escapes
+  CRLF and DEL. The read, the stamp, the backup and the swap are the kit's `WiringFile`, which took
+  this app's mode handling with it in 1.11.0, so a token is never readable by anyone else at any
+  moment of a write, for every app on the kit. The client rows take their file, root key, bundle
+  id and glyph from the kit's catalog; Antigravity CLI is now detected by its CLI rather than by
+  `~/.gemini/config`, which Gemini CLI also makes. Cupertino's own rules (its keys, the bridge, the
+  folder blocks, `.mcp.json`) stay here.
+
 ## [1.45.0] - 2026-11-28
 
 **Cupertino connects to Antigravity CLI.** Set up Antigravity CLI in Cupertino’s client settings to use your Apple apps from `agy`. Safari tools also handle hidden windows with no tabs.

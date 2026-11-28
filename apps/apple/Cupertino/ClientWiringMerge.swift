@@ -1,4 +1,5 @@
 import Foundation
+import MCPKitWiring
 
 /// The part of client wiring that touches somebody else's file, with the app
 /// taken out of it: no AppKit, no `Bundle`, no logging. `Surface` is the one
@@ -44,39 +45,8 @@ nonisolated enum ClientWiringMerge {
 
   // MARK: - Reading
 
-  enum ReadError: LocalizedError {
-    case notJSONObject(URL)
-
-    var errorDescription: String? {
-      switch self {
-      case .notJSONObject(let url):
-        return "\(url.lastPathComponent) is not a JSON object; leaving it alone"
-      }
-    }
-  }
-
-  /// A config's bytes, looked at twice if the first look finds none.
-  ///
-  /// Empty is also what a config looks like halfway through another process
-  /// rewriting it (truncate, then write), and read as empty there the merge
-  /// wrote back a file holding only Cupertino's entries. A moment later tells
-  /// that apart from a file that really is empty. Shared with
-  /// `ClientWiringTOML.read`, which has the same race.
-  static func contents(of url: URL) throws -> Data {
-    let data = try Data(contentsOf: url)
-    guard data.isEmpty else { return data }
-    Thread.sleep(forTimeInterval: 0.25)
-    return try Data(contentsOf: url)
-  }
-
-  static func readJSON(_ url: URL) throws -> [String: Any] {
-    let data = try contents(of: url)
-    if data.isEmpty { return [:] }
-    guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-      throw ReadError.notJSONObject(url)
-    }
-    return object
-  }
+  // `WiringFile.readJSON`, swift-mcp-kit's: an empty file looked at twice, a root that is not
+  // an object refused by name. It was this file's until the kit took the I/O.
 
   /// Whether an entry is one this app wrote, wherever the bundle was at the
   /// time. Deliberately not compared against the current bridge path: an entry
@@ -579,48 +549,15 @@ nonisolated enum ClientWiringMerge {
 
   // MARK: - Writing
 
-  enum WriteError: LocalizedError {
-    /// The file moved on between the read and the swap, so the merge in hand
-    /// was computed from bytes that are no longer there.
-    case changedUnderneath(URL)
+  // The stamp, the guard against a file changed underneath, the backup, the temp file and the
+  // swap are swift-mcp-kit's `WiringFile`, which took this file's mode handling with them: a
+  // file holding a token is never readable by anyone else at any moment of the write
+  // (`.secret`), and one holding none keeps its mode (`.plain`).
 
-    var errorDescription: String? {
-      switch self {
-      case .changedUnderneath(let url):
-        return "\(url.lastPathComponent) changed while it was being read; nothing was written"
-      }
-    }
-  }
-
-  /// What a config looked like when the caller read it, so the write can refuse
-  /// to land a merge computed from bytes somebody has since replaced.
-  ///
-  /// Size and modification date rather than a hash of the contents: the largest
-  /// of these files is 130 KB and this runs on every Configure, while the only
-  /// question being asked is "did anything touch it", which two `stat` fields
-  /// answer for free.
-  ///
-  /// `absent` is a state and not an error. A file that does not exist yet is
-  /// exactly as legitimate a precondition as one that does — and a config
-  /// created in the window between the two is precisely what this is for.
-  enum Stamp: Equatable {
-    case absent
-    case present(size: Int, modified: Date)
-  }
-
-  /// `FileManager`, deliberately, and not `URL.resourceValues`: an `NSURL`
-  /// caches the values it has already been asked for, so two stamps taken from
-  /// the same `URL` around a write come back identical and the precondition
-  /// this exists for silently passes. Measured — the first version of this
-  /// function did exactly that.
-  static func stamp(of url: URL) -> Stamp {
-    // Of the file, not of a symlink to it: `attributesOfItem` does not follow
-    // one, and a link's own size and date never move when the file does.
-    let url = url.resolvingSymlinksInPath()
-    guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
-      let size = attributes[.size] as? Int, let modified = attributes[.modificationDate] as? Date
-    else { return .absent }
-    return .present(size: size, modified: modified)
+  /// The protection a write needs: `.secret` when the file holds a token before or after, else
+  /// `.plain`, with the mode a file created fresh is given.
+  static func protection(holdsToken: Bool, newFileMode: Int?) -> WiringFile.Protection {
+    holdsToken ? .secret : .plain(newFileMode: newFileMode)
   }
 
   /// Backup, atomic temp, swap. Returns the backup URL if one was made.
@@ -650,15 +587,14 @@ nonisolated enum ClientWiringMerge {
     _ root: [String: Any],
     to url: URL,
     backupSuffix: String,
-    expecting: Stamp? = nil,
+    expecting: WiringFile.Stamp? = nil,
     newFileMode: Int? = nil,
     holdsToken: Bool? = nil
   ) throws -> URL? {
-    try write(
-      JSONSerialization.data(
-        withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]),
-      to: url, backupSuffix: backupSuffix, expecting: expecting, newFileMode: newFileMode,
-      holdsToken: holdsToken ?? Self.holdsToken(root))
+    try WiringFile.write(
+      json: root, to: url, backupSuffix: backupSuffix, expecting: expecting,
+      protection: protection(
+        holdsToken: holdsToken ?? Self.holdsToken(root), newFileMode: newFileMode))
   }
 
   /// What a write that may have had nothing to do did.
@@ -703,7 +639,7 @@ nonisolated enum ClientWiringMerge {
     over original: [String: Any]?,
     to url: URL,
     backupSuffix: String,
-    expecting: Stamp? = nil,
+    expecting: WiringFile.Stamp? = nil,
     newFileMode: Int? = nil
   ) throws -> WriteOutcome {
     if let original, NSDictionary(dictionary: merged).isEqual(to: original) { return .unchanged }
@@ -711,132 +647,6 @@ nonisolated enum ClientWiringMerge {
       backup: try write(
         merged, to: url, backupSuffix: backupSuffix, expecting: expecting,
         newFileMode: newFileMode, holdsToken: holdsToken(merged) || holdsToken(original)))
-  }
-
-  /// The same write, given bytes somebody else produced.
-  ///
-  /// Split out when the TOML client landed. A spliced `config.toml` is not
-  /// serialised from a dictionary — the whole point of `ClientWiringTOML` is that
-  /// it never re-encodes the file — so it arrives here as text. Everything below
-  /// this line is identical for both, which is what stops the format from
-  /// reaching any further into the app than the two functions that open and
-  /// close a file.
-  ///
-  /// `holdsToken` is the exception to "a file we replace keeps its own mode":
-  /// a config holding a bearer token, before or after, is made 0600 and so is
-  /// its backup, whatever they were. A copy inherits the mode of what it
-  /// copied, so without it a client that keeps its config 0644 (VS Code,
-  /// Cursor) would leave a world-readable sibling holding the previous token.
-  @discardableResult
-  static func write(
-    _ data: Data,
-    to url: URL,
-    backupSuffix: String,
-    expecting: Stamp? = nil,
-    newFileMode: Int? = nil,
-    holdsToken: Bool = false
-  ) throws -> URL? {
-    let fm = FileManager.default
-    var backup: URL?
-    // A config that is a symlink, into a dotfiles repository most often, is
-    // written through: swapped and stamped at the file it points at, and the
-    // link left as it was. Against the link itself `replaceItemAt` refused, and
-    // `copyItem` made a "backup" that was a second link to the live file rather
-    // than a copy of it. The backup stays beside the path the client reads, not
-    // beside the file: inside a dotfiles repository a stray backup of a config
-    // holding somebody's tokens is one `git add .` from being published.
-    let configured = url
-    let url = url.resolvingSymlinksInPath()
-
-    if let expecting, stamp(of: url) != expecting { throw WriteError.changedUnderneath(url) }
-
-    let existed = fm.fileExists(atPath: url.path)
-    if existed {
-      backup = configured.appendingPathExtension(backupSuffix)
-      try? fm.removeItem(at: backup!)
-      try fm.copyItem(at: url, to: backup!)
-      if holdsToken {
-        try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: backup!.path)
-      }
-    } else {
-      try fm.createDirectory(
-        at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-    }
-
-    // Write beside the target, then swap: a config half-written because the
-    // machine slept is worse than one not written at all.
-    let temp = try temporaryFile(holding: data, beside: url, holdsToken: holdsToken)
-    do {
-      // The temp is 0600 from creation, and `replaceItemAt` gives the new file
-      // the ORIGINAL's permissions: a 0644 config would hold the token at 0644
-      // from the swap until a chmod after it, and keep it there if that chmod
-      // failed. So the live file is made 0600 first, failing closed before
-      // anything is swapped; the chmod after the swap stays as a backstop.
-      if holdsToken, existed {
-        try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
-      }
-      beforeSwap?(url)
-      _ = try fm.replaceItemAt(url, withItemAt: temp)
-    } catch {
-      // `replaceItemAt` consumes the temp on success only. A failure here would
-      // otherwise leave a dotfile in someone's config directory forever.
-      try? fm.removeItem(at: temp)
-      throw error
-    }
-    if holdsToken {
-      try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
-    } else if !existed, let newFileMode {
-      try? fm.setAttributes([.posixPermissions: newFileMode], ofItemAtPath: url.path)
-    }
-    return backup
-  }
-
-  /// Called with the target just before the swap. `make wiring-check` only,
-  /// to see what mode the live config has at that moment.
-  nonisolated(unsafe) static var beforeSwap: ((URL) -> Void)?
-
-  /// The file a write is staged in, beside its target so the swap is a rename.
-  ///
-  /// For a token, created 0600 by `open` itself rather than written and then
-  /// chmodded: `Data.write` makes a file at the umask's mode (0644), and the
-  /// token would sit in it, world-readable, until the chmod ran.
-  static func temporaryFile(holding data: Data, beside url: URL, holdsToken: Bool) throws -> URL {
-    let temp = url.deletingLastPathComponent()
-      .appendingPathComponent(".cupertino-\(UUID().uuidString).tmp")
-    guard holdsToken else {
-      try data.write(to: temp, options: .atomic)
-      return temp
-    }
-    let fd = open(temp.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
-    guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
-    func fail(_ code: Int32) -> Error {
-      close(fd)
-      unlink(temp.path)
-      return POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
-    }
-    // A umask can only take bits away, and one that took the owner's would
-    // leave a file nobody can read back: set exactly 0600.
-    guard fchmod(fd, 0o600) == 0 else { throw fail(errno) }
-    let bytes = [UInt8](data)
-    var offset = 0
-    while offset < bytes.count {
-      let written = bytes.withUnsafeBufferPointer {
-        Darwin.write(fd, $0.baseAddress! + offset, bytes.count - offset)
-      }
-      if written < 0 {
-        if errno == EINTR { continue }
-        throw fail(errno)
-      }
-      // No progress on a non-empty write is a failure, not a reason to spin.
-      if written == 0 { throw fail(EIO) }
-      offset += written
-    }
-    guard close(fd) == 0 else {
-      let code = errno
-      unlink(temp.path)
-      throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
-    }
-    return temp
   }
 
   /// The servers a Claude Code **local**-scope entry holds for one folder.

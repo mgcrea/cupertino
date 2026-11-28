@@ -853,15 +853,42 @@ license-check: ## Assert the app's licence check reads a key however it was past
 		scripts/license-check.swift
 	@apps/apple/.build/license-check
 
-wiring-check: ## Assert the config merge leaves other people's files alone
+# swift-mcp-kit's MCPKitWiring, at the version Package.resolved pins, for the checks that
+# compile app files with swiftc: the file I/O, its modes and the Codex TOML splice are the
+# kit's, and Cupertino's merge rules sit on top of them. Built with testing enabled, so a check
+# can read the splice's spans and hook the swap (`@testable import`). Resolved into .build,
+# where `make app` resolves too, so the path is known and CI fetches the pinned version.
+KIT_RESOLVED = apps/apple/Cupertino.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+KIT_PACKAGES = apps/apple/.build/SourcePackages
+# One folder per compiler: a module built by one Swift cannot be imported by another, so an
+# Xcode update builds a fresh one rather than failing until somebody cleans.
+KIT_SWIFT := $(shell xcrun swiftc --version 2>&1 | head -1 | tr -dc 'a-zA-Z0-9.')
+KIT_MODULE = apps/apple/.build/kit-module/$(KIT_SWIFT)
+KIT_LIBRARY = $(KIT_MODULE)/libMCPKitWiring.a
+
+# The library is the target because it is written last: an interrupted build leaves no target
+# behind to look current, and a failed one removes what it wrote.
+$(KIT_LIBRARY): $(KIT_RESOLVED)
+	@rm -rf $(KIT_MODULE) && mkdir -p $(KIT_MODULE)
+	@xcodebuild -resolvePackageDependencies -project apps/apple/Cupertino.xcodeproj \
+		-scheme Cupertino -clonedSourcePackagesDirPath $(KIT_PACKAGES) \
+		> $(KIT_MODULE)/resolve.log 2>&1 || { cat $(KIT_MODULE)/resolve.log; rm -rf $(KIT_MODULE); exit 1; }
+	@swiftc -O -enable-testing -swift-version 6 -parse-as-library -module-name MCPKitWiring \
+		-emit-module -emit-module-path $(KIT_MODULE)/MCPKitWiring.swiftmodule \
+		-emit-library -static -o $(KIT_LIBRARY) \
+		$(KIT_PACKAGES)/checkouts/swift-mcp-kit/Sources/MCPKitWiring/*.swift \
+		|| { rm -rf $(KIT_MODULE); exit 1; }
+
+kit-wiring-module: $(KIT_LIBRARY) ## Build the pinned kit's MCPKitWiring for the swiftc checks
+
+wiring-check: $(KIT_LIBRARY) ## Assert the config merge leaves other people's files alone
 	@# ClientWiring.swift is compiled too, against the stand-ins in
 	@# wiring-check-app.swift: its client paths hang off a scratch home and its
 	@# tokens are held in memory, so the check never meets a real client config,
 	@# a preference, a login item or the Keychain.
 	@mkdir -p apps/apple/.build
-	@swiftc -O -o apps/apple/.build/wiring-check \
+	@swiftc -O -I $(KIT_MODULE) -L $(KIT_MODULE) -lMCPKitWiring -o apps/apple/.build/wiring-check \
 		apps/apple/Cupertino/ClientWiringMerge.swift \
-		apps/apple/Cupertino/ClientWiringTOML.swift \
 		apps/apple/Cupertino/ClientAllowlist.swift \
 		apps/apple/Cupertino/ClientWiring.swift \
 		apps/apple/Cupertino/Surfaces.swift \
@@ -1649,7 +1676,7 @@ clean: ## Remove the app build output
 	@rm -rf apps/apple/.build
 
 .PHONY: help build app run install build-release install-release install-from uninstall stop \
-	dev-config smoke wiring-check screen-check sound-check shell-check shell-window-check desktop-check background-type-live channel-check mail-composer-check simulator-check \
+	dev-config smoke kit-wiring-module wiring-check screen-check sound-check shell-check shell-window-check desktop-check background-type-live channel-check mail-composer-check simulator-check \
 	simulator-spike dispatch-check unit store-lane-check chat-check chat-check-real audit-check license-check audit \
 	revocations servers node bundle sign notarize surfaces surfaces-check changelog \
 	changelog-check version version-check format-swift format-swift-check swift-format-version \

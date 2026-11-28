@@ -159,7 +159,7 @@ All eight are written by the app, and nothing has to be pasted into a terminal. 
 and are merged into as dictionaries — six under `mcpServers`, Visual Studio Code under `servers` in
 `User/mcp.json`, which is a different file from the JSONC `settings.json` it was confused with for
 two releases. The eighth, `~/.codex/config.toml`, is TOML full of hand-written prose and structure,
-so it is never re-serialised: `ClientWiringTOML` replaces the lines that hold MCP servers and quotes
+so it is never re-serialised: swift-mcp-kit's `WiringTOML` replaces the lines that hold MCP servers and quotes
 every other byte verbatim. ChatGPT has no row of its own because it is not a separate client — the
 ChatGPT app, the Codex CLI and the Codex IDE extension all read that same file, which is the row
 called "ChatGPT & Codex".

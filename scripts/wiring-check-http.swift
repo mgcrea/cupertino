@@ -1,5 +1,9 @@
 import Foundation
 
+// The file I/O, its modes and the Codex TOML splice are swift-mcp-kit's, built by `make
+// kit-wiring-module` with testing on, so the scanner's spans and the swap can be checked.
+@testable import MCPKitWiring
+
 /// Tokens in memory: a check that reached the login Keychain would leave items
 /// behind in the real one.
 final class MemoryTokenVault: TokenVault, @unchecked Sendable {
@@ -303,7 +307,7 @@ extension WiringCheck {
     check("somebody else's server survives", written["other"] != nil)
     check(
       "the rest of the file survives",
-      (try? ClientWiringMerge.readJSON(config))?["numStartups"] as? Int == 41)
+      (try? WiringFile.readJSON(config))?["numStartups"] as? Int == 41)
     check("the file is mode 0600, though it was 0644", mode(config) == 0o600)
     check(
       "and so is its backup, which a later write fills with a token",
@@ -619,14 +623,14 @@ extension WiringCheck {
     _ = try? ClientWiring.configureLocal(folder)
     let shared = token("claude-code")
     _ = try? ClientWiring.resetToken(claude)
-    let root = (try? ClientWiringMerge.readJSON(ClientWiring.claudeCodeConfig)) ?? [:]
+    let root = (try? WiringFile.readJSON(ClientWiring.claudeCodeConfig)) ?? [:]
     let local = ClientWiringMerge.localScopeServers(in: root, folder: folder.path) ?? [:]
     check(
       "Claude Code's folder carries the new token",
       token("claude-code") != shared && allHTTP(local, token: token("claude-code"))
         && allHTTP(servers(of: claude), token: token("claude-code")))
     let backup = URL(fileURLWithPath: ClientWiring.claudeCodeConfig.path + ".cupertino-backup")
-    let before = (try? ClientWiringMerge.readJSON(backup)) ?? [:]
+    let before = (try? WiringFile.readJSON(backup)) ?? [:]
     check(
       "in one write, so the backup is the file from before the reset",
       allHTTP(before["mcpServers"] as? [String: Any] ?? [:], token: shared)
@@ -655,7 +659,7 @@ extension WiringCheck {
     _ = try? ClientWiring.configureProject(folder)
     let file = ClientWiring.projectConfig(in: folder)
     let text = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
-    let written = (try? ClientWiringMerge.readJSON(file))?["mcpServers"] as? [String: Any] ?? [:]
+    let written = (try? WiringFile.readJSON(file))?["mcpServers"] as? [String: Any] ?? [:]
     check("configureProject writes command entries", allBridge(written))
     check(
       "and no Authorization anywhere in the file",
@@ -673,7 +677,7 @@ extension WiringCheck {
     let config = ClientWiring.claudeCodeConfig
     place(#"{"numStartups": 41, "projects": {"/elsewhere": {"history": []}}}"#, at: config)
     _ = try? ClientWiring.configureLocal(folder)
-    let root = (try? ClientWiringMerge.readJSON(config)) ?? [:]
+    let root = (try? WiringFile.readJSON(config)) ?? [:]
     let local = ClientWiringMerge.localScopeServers(in: root, folder: folder.path) ?? [:]
     check(
       "configureLocal writes HTTP entries under projects[dir].mcpServers",
@@ -798,8 +802,8 @@ extension WiringCheck {
     let target = scratchHome.appendingPathComponent("mcp.json")
     let previous = umask(0)
     defer { umask(previous) }
-    let temp = try? ClientWiringMerge.temporaryFile(
-      holding: Data("token".utf8), beside: target, holdsToken: true)
+    let temp = try? WiringFile.temporaryFile(
+      holding: Data("token".utf8), beside: target, secret: true)
     check("the staged temp of a token write is created 0600", temp.flatMap(mode) == 0o600)
     check(
       "and holds the bytes",
@@ -816,14 +820,14 @@ extension WiringCheck {
       to: target, backupSuffix: "cupertino-backup")
     check("a token config written under an open umask is 0600", mode(target) == 0o600)
     let codex = scratchHome.appendingPathComponent("config.toml")
-    let text = ClientWiringTOML.spliced(
-      ClientWiringTOML.empty, removing: [],
+    let text = WiringTOML.spliced(
+      WiringTOML.empty, removing: [],
       upserting: [
         "cupertino-mail": ClientWiring.codexHTTPEntry(
           for: Surface.named("mail")!, token: "t", port: 8830)
       ])
-    _ = try? ClientWiringMerge.write(
-      Data(text.utf8), to: codex, backupSuffix: "cupertino-backup", holdsToken: true)
+    _ = try? WiringFile.write(
+      Data(text.utf8), to: codex, backupSuffix: "cupertino-backup", protection: .secret)
     check("and so is a TOML one", mode(codex) == 0o600)
 
     // `replaceItemAt` keeps the original's permissions, so an existing 0644
@@ -833,10 +837,13 @@ extension WiringCheck {
       let existing = scratchHome.appendingPathComponent(name)
       place("{}", at: existing, mode: 0o644)
       var atSwap: Int?
-      ClientWiringMerge.beforeSwap = { atSwap = mode($0) }
-      defer { ClientWiringMerge.beforeSwap = nil }
-      _ = try? ClientWiringMerge.write(
-        Data("{}".utf8), to: existing, backupSuffix: "cupertino-backup", holdsToken: holdsToken)
+      WiringFile.beforeSwap = { atSwap = mode($0) }
+      defer { WiringFile.beforeSwap = nil }
+      // Bytes that differ from the file's: the kit's write skips one that would change
+      // nothing, and then there is no swap to look at.
+      _ = try? WiringFile.write(
+        Data(#"{"a":1}"#.utf8), to: existing, backupSuffix: "cupertino-backup",
+        protection: ClientWiringMerge.protection(holdsToken: holdsToken, newFileMode: nil))
       if holdsToken {
         check("an existing 0644 config is already 0600 at the swap", atSwap == 0o600)
         check("and after it", mode(existing) == 0o600)

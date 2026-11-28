@@ -12,6 +12,7 @@
 		0BCE00013100000000000010 /* Sparkle.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 0BCE00013100000000000013 /* Sparkle.framework */; };
 		0BCE00013100000000000011 /* Sparkle.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 0BCE00013100000000000013 /* Sparkle.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		0FEEDB0753AAC00000000003 /* SupportKit in Frameworks */ = {isa = PBXBuildFile; productRef = 0FEEDB0753AAC00000000001 /* SupportKit */; };
+		0FEEDB0753AAC000000000A2 /* MCPKitWiring in Frameworks */ = {isa = PBXBuildFile; productRef = 0FEEDB0753AAC000000000A1 /* MCPKitWiring */; };
 		0FEEDB0753AAC00000000004 /* SupportKitUI in Frameworks */ = {isa = PBXBuildFile; productRef = 0FEEDB0753AAC00000000002 /* SupportKitUI */; };
 		7A1C4E2B93D5F06148AA2C71 /* SupportKitMenuBar in Frameworks */ = {isa = PBXBuildFile; productRef = 3F9B6D01C82E47A5B10D9E34 /* SupportKitMenuBar */; };
 		2F90E20F5CD39788315827A8 /* SupportKitSettings in Frameworks */ = {isa = PBXBuildFile; productRef = 616FA41E2374F78E3583C8F6 /* SupportKitSettings */; };
@@ -134,6 +135,7 @@
 			files = (
 				0BCE00013100000000000010 /* Sparkle.framework in Frameworks */,
 				0FEEDB0753AAC00000000003 /* SupportKit in Frameworks */,
+				0FEEDB0753AAC000000000A2 /* MCPKitWiring in Frameworks */,
 				0FEEDB0753AAC00000000004 /* SupportKitUI in Frameworks */,
 				7A1C4E2B93D5F06148AA2C71 /* SupportKitMenuBar in Frameworks */,
 				2F90E20F5CD39788315827A8 /* SupportKitSettings in Frameworks */,
@@ -228,6 +230,7 @@
 			packageProductDependencies = (
 				0FEEDB0753AAC00000000001 /* SupportKit */,
 				0FEEDB0753AAC00000000002 /* SupportKitUI */,
+				0FEEDB0753AAC000000000A1 /* MCPKitWiring */,
 				3F9B6D01C82E47A5B10D9E34 /* SupportKitMenuBar */,
 				616FA41E2374F78E3583C8F6 /* SupportKitSettings */,
 			);
@@ -289,6 +292,7 @@
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
 				0FEEDB0753AAC00000000000 /* XCRemoteSwiftPackageReference "swift-support-kit" */,
+				0FEEDB0753AAC000000000A0 /* XCRemoteSwiftPackageReference "swift-mcp-kit" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 09145EC63035FC8A00D90D97 /* Products */;
@@ -691,6 +695,14 @@
 /* End XCConfigurationList section */
 
 /* Begin XCRemoteSwiftPackageReference section */
+		0FEEDB0753AAC000000000A0 /* XCRemoteSwiftPackageReference "swift-mcp-kit" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/mgcrea/swift-mcp-kit.git";
+			requirement = {
+				kind = upToNextMinorVersion;
+				minimumVersion = 1.11.0;
+			};
+		};
 		0FEEDB0753AAC00000000000 /* XCRemoteSwiftPackageReference "swift-support-kit" */ = {
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/mgcrea/swift-support-kit.git";
@@ -702,6 +714,11 @@
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
+		0FEEDB0753AAC000000000A1 /* MCPKitWiring */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 0FEEDB0753AAC000000000A0 /* XCRemoteSwiftPackageReference "swift-mcp-kit" */;
+			productName = MCPKitWiring;
+		};
 		0FEEDB0753AAC00000000001 /* SupportKit */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = 0FEEDB0753AAC00000000000 /* XCRemoteSwiftPackageReference "swift-support-kit" */;

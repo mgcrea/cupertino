@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import MCPKitWiring
 import Observation
 
 /// Writes Cupertino's servers into the MCP clients installed on this Mac.
@@ -49,7 +50,7 @@ enum ClientWiring {
   /// for the user to paste — and it held VS Code and Codex for two releases, on
   /// a reading of each file that turned out to be wrong in one case and merely
   /// expensive in the other. VS Code's `mcp.json` is strict JSON and always was;
-  /// Codex's `config.toml` needed a splicer, which `ClientWiringTOML` now is.
+  /// Codex's `config.toml` needed a splicer, which `WiringTOML` now is.
   /// Nothing is left that needs pasting, so nothing here offers it.
   ///
   /// **Zed** and **Goose** are the reason to remember it existed. Zed wants a
@@ -66,7 +67,7 @@ enum ClientWiring {
 
     /// `~/.codex/config.toml`, spliced in place.
     ///
-    /// No rootKey: TOML's is `mcp_servers` and it is `ClientWiringTOML`'s to
+    /// No rootKey: TOML's is `mcp_servers` and it is `WiringTOML`'s to
     /// know, because unlike the JSON clients the key is part of the table header
     /// syntax rather than a lookup.
     case toml(path: URL)
@@ -82,7 +83,7 @@ enum ClientWiring {
     var rootKey: String {
       switch self {
       case .json(_, let rootKey): return rootKey
-      case .toml: return ClientWiringTOML.rootKey
+      case .toml: return WiringTOML.rootKey
       }
     }
   }
@@ -106,7 +107,7 @@ enum ClientWiring {
     /// for next: sourcing the user's dotfiles from a notarized app holding
     /// Full Disk Access, on every menu open, to draw a status glyph.
     let evidence: [URL]
-    let wiring: Wiring
+    let wiring: ClientWiring.Wiring
     /// How this client can reach Cupertino. `.http` is what it is wired with
     /// fresh and what Switch to HTTP moves it to; a client already wired keeps
     /// the transport its entries have until somebody switches it. See
@@ -181,146 +182,34 @@ enum ClientWiring {
   /// then revokes the token, as Unwire does. Nothing changes transport on its
   /// own.
   static let clients: [Client] = [
-    // Drop-in: strict JSON, servers under `mcpServers`, nothing to negotiate.
+    // The top-level `mcpServers`, which is what `claude mcp add --scope user` writes and what
+    // every session on this Mac reads. The scope is the whole point: the CLI defaults to
+    // `local`, which files the server under whichever directory the command ran in. Not
+    // `projects["<dir>"].mcpServers` either: that is the folder feature below, chosen
+    // deliberately.
     Client(
-      id: "claude-code",
-      displayName: "Claude Code",
-      symbol: "terminal",
-      bundleID: nil,
-      evidence: [
-        home.appendingPathComponent(".claude.json"),
-        home.appendingPathComponent(".claude"),
-        URL(fileURLWithPath: "/opt/homebrew/bin/claude"),
-        URL(fileURLWithPath: "/usr/local/bin/claude"),
-      ],
-      // The top-level `mcpServers`, which is what `claude mcp add --scope user`
-      // writes and what every session on this Mac reads. The scope is the whole
-      // point: the CLI defaults to `local`, which files the server under
-      // whichever directory the command ran in, so Cupertino would appear in one
-      // repo and be missing from every other. Writing the file directly cannot
-      // get that wrong, because there is no cwd involved.
-      //
-      // Not `projects["<dir>"].mcpServers` either — that is the folder feature
-      // below, chosen deliberately, rather than a default a stray terminal picks.
-      wiring: .json(path: claudeCodeConfig, rootKey: "mcpServers"),
-      transport: .http),
-    Client(
-      id: "claude-desktop",
-      displayName: "Claude Desktop",
-      symbol: "sparkles",
-      bundleID: "com.anthropic.claudefordesktop",
-      evidence: [URL(fileURLWithPath: "/Applications/Claude.app")],
-      wiring: .json(
-        path: support.appendingPathComponent("Claude/claude_desktop_config.json"),
-        rootKey: "mcpServers"),
-      // Its config is validated against a stdio-only schema.
-      transport: .bridge),
-    Client(
-      id: "cursor",
-      displayName: "Cursor",
-      // Only ever drawn where Cursor is not installed, and shared with
-      // Bastion's row for the same client. The angle brackets went to VS Code
-      // there, which is a code editor and nothing else.
-      symbol: "cursorarrow",
-      bundleID: "com.todesktop.230313mzl4w4u92",
-      evidence: [URL(fileURLWithPath: "/Applications/Cursor.app")],
-      wiring: .json(
-        path: home.appendingPathComponent(".cursor/mcp.json"), rootKey: "mcpServers"),
-      transport: .http),
-    Client(
-      id: "lm-studio",
-      displayName: "LM Studio",
-      symbol: "cpu",
-      bundleID: "ai.elementlabs.lmstudio",
-      evidence: [
-        URL(fileURLWithPath: "/Applications/LM Studio.app"),
-        home.appendingPathComponent(".lmstudio"),
-      ],
-      wiring: .json(
-        path: home.appendingPathComponent(".lmstudio/mcp.json"), rootKey: "mcpServers"),
-      // Not yet seen carrying a header into a URL entry.
-      transport: .bridge),
-    Client(
-      id: "windsurf",
-      displayName: "Windsurf",
-      symbol: "wind",
-      bundleID: "com.exafunction.windsurf",
-      evidence: [
-        URL(fileURLWithPath: "/Applications/Windsurf.app"),
-        home.appendingPathComponent(".codeium/windsurf"),
-      ],
-      wiring: .json(
-        path: home.appendingPathComponent(".codeium/windsurf/mcp_config.json"),
-        rootKey: "mcpServers"),
-      // Not yet seen carrying a header into a URL entry.
-      transport: .bridge),
-    // The one client that keeps its servers under `servers`. Held back for two
-    // releases on a mix-up between two files: `settings.json` is the JSONC one
-    // people maintain by hand, but MCP servers live in `User/mcp.json`, which is
-    // strict JSON written by VS Code itself. Every write here begins with a read
-    // and `JSONSerialization` throws on a comment, so a file that somehow holds
-    // one fails closed rather than being silently stripped of it.
-    Client(
-      id: "vscode",
-      displayName: "Visual Studio Code",
-      // The angle brackets, per the note on Cursor above: this one is a code
-      // editor and nothing else. Only ever drawn where VS Code is not installed.
-      symbol: "chevron.left.forwardslash.chevron.right",
-      bundleID: "com.microsoft.VSCode",
-      evidence: [
-        URL(fileURLWithPath: "/Applications/Visual Studio Code.app"),
-        URL(fileURLWithPath: "/opt/homebrew/bin/code"),
-        URL(fileURLWithPath: "/usr/local/bin/code"),
-      ],
-      wiring: .json(
-        path: support.appendingPathComponent("Code/User/mcp.json"), rootKey: "servers"),
-      transport: .http),
-    Client(
-      id: "codex",
-      // Named for the file rather than for one of the three things that read
-      // it. "Codex CLI" sent somebody who had installed only the ChatGPT app
-      // looking for a row that was already there.
-      displayName: "ChatGPT & Codex",
-      symbol: "terminal",
-      // The ChatGPT app's, which is `com.openai.codex` — the desktop app took
-      // the CLI's name, and it is one row here for the same reason: they read
-      // one file. Somebody who has only the CLI gets the terminal glyph.
-      bundleID: "com.openai.codex",
-      evidence: [
-        home.appendingPathComponent(".codex"),
-        URL(fileURLWithPath: "/Applications/ChatGPT.app"),
-        URL(fileURLWithPath: "/opt/homebrew/bin/codex"),
-        URL(fileURLWithPath: "/usr/local/bin/codex"),
-      ],
-      // The one file this app does not serialise. See `ClientWiringTOML`: it
-      // splices the `[mcp_servers]` blocks and quotes every other byte verbatim,
-      // because this config is somebody's hand-written prose and structure and a
-      // round trip through any serialiser would reformat and de-comment it.
-      wiring: .toml(path: home.appendingPathComponent(".codex/config.toml")),
-      transport: .http),
-    Client(
-      id: "antigravity",
-      displayName: "Antigravity CLI",
-      symbol: "terminal",
-      // A command with no app bundle. The Antigravity IDE is a separate
-      // application, and nothing yet says it reads this file.
-      bundleID: nil,
-      evidence: [
-        home.appendingPathComponent(".gemini/config"),
-        home.appendingPathComponent(".local/bin/agy"),
-        URL(fileURLWithPath: "/opt/homebrew/bin/agy"),
-        URL(fileURLWithPath: "/usr/local/bin/agy"),
-      ],
-      // What `agy mcp add` writes to, measured against agy 1.5.18. Its own
-      // remote shape is `serverUrl` + `headers`, Windsurf's, but it reads
-      // `type`/`url`/`headers` just as well: a probe server saw the bearer
-      // header on `initialize` and `tools/list` from both shapes. So it gets
-      // `.http` and no bridge, and its own edits (`agy mcp disable`) keep the
-      // entry's keys as written.
-      wiring: .json(
-        path: home.appendingPathComponent(".gemini/config/mcp_config.json"),
-        rootKey: "mcpServers"),
-      transport: .http),
+      .claudeCode(
+        configURL: claudeCodeConfig,
+        evidence: [
+          home.appendingPathComponent(".claude"),
+          URL(fileURLWithPath: "/opt/homebrew/bin/claude"),
+          URL(fileURLWithPath: "/usr/local/bin/claude"),
+        ])),
+    // Its config is validated against a stdio-only schema.
+    Client(.claudeDesktop(home: home)),
+    Client(.cursor(home: home)),
+    // LM Studio and Windsurf: not yet seen carrying a header into a URL entry.
+    Client(.lmStudio(home: home)),
+    Client(.windsurf(home: home)),
+    // The one client that keeps its servers under `servers`, in `User/mcp.json`, which is
+    // strict JSON: a file that somehow holds a comment reads unreadable and fails closed.
+    Client(.visualStudioCode(home: home)),
+    // Named for the file rather than for one of the three things that read it, and spliced
+    // rather than serialised: swift-mcp-kit's `WiringTOML` quotes every other byte verbatim.
+    Client(.codex(home: home)),
+    // `agy mcp add` writes Windsurf's `serverUrl` shape, but agy reads `type`/`url`/`headers`
+    // as well, so it gets `.http` and no bridge.
+    Client(.antigravity(home: home)),
   ]
 
   // MARK: - What we write
@@ -1082,9 +971,9 @@ enum ClientWiring {
   ) throws -> ClientWiringMerge.WriteOutcome {
     let attempts = 2
     for attempt in 1...attempts {
-      let stamp = ClientWiringMerge.stamp(of: path)
+      let stamp = WiringFile.stamp(of: path)
       var root: [String: Any]?
-      if case .present = stamp { root = try ClientWiringMerge.readJSON(path) }
+      if case .present = stamp { root = try WiringFile.readJSON(path) }
       do {
         // Nil `root` is "no file", which is always a write. A file whose merge
         // changes nothing is not written at all — see `writeMerged` for the
@@ -1098,11 +987,11 @@ enum ClientWiring {
         // Not bumped for a write that did not happen: nothing on disk moved.
         if outcome != .unchanged { Task { @MainActor in ClientConfigRevision.shared.bump() } }
         return outcome
-      } catch ClientWiringMerge.WriteError.changedUnderneath(_) where attempt < attempts {
+      } catch WiringFile.WriteError.changedUnderneath(_) where attempt < attempts {
         continue
       }
     }
-    throw ClientWiringMerge.WriteError.changedUnderneath(path)
+    throw WiringFile.WriteError.changedUnderneath(path)
   }
 
   // MARK: - Reading the whole file
@@ -1161,16 +1050,16 @@ enum ClientWiring {
     guard FileManager.default.fileExists(atPath: path.path) else { return nil }
     switch client.wiring {
     case .json(_, let rootKey):
-      let root = try ClientWiringMerge.readJSON(path)
+      let root = try WiringFile.readJSON(path)
       return Config(servers: root[rootKey] as? [String: Any] ?? [:], root: root)
     case .toml:
       // The only place in the app that learns this file is TOML. Everything
       // downstream — `isOurs`, `state`, `audit`, `collisions`, `foreignEntries`
       // — takes the servers object and cannot tell.
-      let document = try ClientWiringTOML.read(path)
+      let document = try WiringTOML.read(path)
       let servers = document.servers
       return Config(
-        servers: servers, root: [ClientWiringTOML.rootKey: servers],
+        servers: servers, root: [WiringTOML.rootKey: servers],
         disabled: document.disabled)
     }
   }
@@ -1256,7 +1145,7 @@ enum ClientWiring {
   /// A failure is logged rather than thrown: the entries are already out,
   /// which is what the button said it would do.
   private static func revokeToken(of client: Client) {
-    if hasLocalScope(client), let root = try? ClientWiringMerge.readJSON(claudeCodeConfig),
+    if hasLocalScope(client), let root = try? WiringFile.readJSON(claudeCodeConfig),
       ClientWiringMerge.holdsToken(root["projects"])
     {
       hostLog(
@@ -1332,16 +1221,16 @@ enum ClientWiring {
   ) throws -> ClientWiringMerge.WriteOutcome {
     let attempts = 2
     for attempt in 1...attempts {
-      let stamp = ClientWiringMerge.stamp(of: path)
-      var document = ClientWiringTOML.empty
-      if case .present = stamp { document = try ClientWiringTOML.read(path) }
+      let stamp = WiringFile.stamp(of: path)
+      var document = WiringTOML.empty
+      if case .present = stamp { document = try WiringTOML.read(path) }
       // Ours only, and decided from the document just read rather than from the
       // caller's list. A key somebody else owns is left where it is.
       let ours = removing.filter { name in
         guard let table = document.tables[name] else { return false }
         return ClientWiringMerge.isOurs(table.value)
       }
-      let text = ClientWiringTOML.spliced(
+      let text = WiringTOML.spliced(
         document, removing: Set(ours), upserting: upserting)
       guard text != document.text else { return .unchanged }
       // A token in the file before or after, as the JSON path decides it.
@@ -1349,16 +1238,16 @@ enum ClientWiring {
         ClientWiringMerge.holdsToken(document.servers)
         || ClientWiringMerge.holdsToken(upserting as [String: Any])
       do {
-        let backup = try ClientWiringMerge.write(
+        let backup = try WiringFile.write(
           Data(text.utf8), to: path, backupSuffix: "cupertino-backup", expecting: stamp,
-          newFileMode: 0o600, holdsToken: holdsToken)
+          protection: ClientWiringMerge.protection(holdsToken: holdsToken, newFileMode: 0o600))
         Task { @MainActor in ClientConfigRevision.shared.bump() }
         return .written(backup: backup)
-      } catch ClientWiringMerge.WriteError.changedUnderneath(_) where attempt < attempts {
+      } catch WiringFile.WriteError.changedUnderneath(_) where attempt < attempts {
         continue
       }
     }
-    throw ClientWiringMerge.WriteError.changedUnderneath(path)
+    throw WiringFile.WriteError.changedUnderneath(path)
   }
 
   // MARK: - Project folders
@@ -1453,7 +1342,7 @@ enum ClientWiring {
   @discardableResult
   static func configureLocal(_ folder: URL) throws -> ClientWiringMerge.WriteOutcome {
     let wanted = try entries(for: claudeCode, over: .http)
-    let before = (try? ClientWiringMerge.readJSON(claudeCodeConfig))
+    let before = (try? WiringFile.readJSON(claudeCodeConfig))
       .flatMap { ClientWiringMerge.localScopeServers(in: $0, folder: folder.path) }
       .flatMap { ClientWiringMerge.transport(of: $0) }
     let outcome = try mergeWrite(into: claudeCodeConfig, newFileMode: 0o600) { root in
@@ -1515,7 +1404,7 @@ enum ClientWiring {
       let path = projectConfig(in: folder)
       guard FileManager.default.fileExists(atPath: path.path) else { return .notConfigured }
       do {
-        let servers = try ClientWiringMerge.readJSON(path)["mcpServers"] as? [String: Any] ?? [:]
+        let servers = try WiringFile.readJSON(path)["mcpServers"] as? [String: Any] ?? [:]
         return audit(servers: servers, clientID: claudeCodeID, capable: .bridge)
       } catch {
         return .unreadable(error.localizedDescription)
@@ -1525,7 +1414,7 @@ enum ClientWiring {
         return .notConfigured
       }
       let root: [String: Any]
-      do { root = try ClientWiringMerge.readJSON(claudeCodeConfig) } catch {
+      do { root = try WiringFile.readJSON(claudeCodeConfig) } catch {
         return .unreadable(error.localizedDescription)
       }
       // Absent and empty are different answers — see `localScopeServers`. A
@@ -1577,5 +1466,22 @@ enum ClientWiring {
   static func reveal(_ client: Client) {
     guard let target = client.revealTarget else { return }
     NSWorkspace.shared.activateFileViewerSelecting([target])
+  }
+}
+
+extension ClientWiring.Client {
+  /// A row from swift-mcp-kit's catalog, which holds each client's file, root key, format,
+  /// bundle id, glyph and evidence. The transport follows whether the client is known to
+  /// take a URL with a header; the bridge reaches the three that take a command only.
+  init(_ client: WiringClient) {
+    let wiring: ClientWiring.Wiring
+    switch client.format {
+    case .json(let rootKey): wiring = .json(path: client.configURL, rootKey: rootKey)
+    case .toml: wiring = .toml(path: client.configURL)
+    }
+    self.init(
+      id: client.id, displayName: client.displayName, symbol: client.symbol,
+      bundleID: client.bundleID, evidence: client.evidence, wiring: wiring,
+      transport: client.acceptsHTTP ? .http : .bridge)
   }
 }
