@@ -57,6 +57,7 @@ export type Command = {
     | "fill"
     | "scroll"
     | "submit"
+    | "key"
     | "find"
     | "codes"
     | "read"
@@ -90,6 +91,9 @@ export type Command = {
   kind?: string | undefined;
   inViewOnly?: boolean | undefined;
   direction?: "up" | "down" | undefined;
+  /** `key`: which key, and whether Shift is held. */
+  key?: string | undefined;
+  shift?: boolean | undefined;
   limit?: number | undefined;
   /** `read` only: which rendering of the page to return. */
   format?: "text" | "html" | undefined;

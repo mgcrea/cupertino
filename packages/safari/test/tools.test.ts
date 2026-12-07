@@ -182,18 +182,19 @@ describe("tool registration", () => {
    * it still does the same job in the other direction: the read set must be
    * untouched, and only the named verbs may appear.
    */
-  it("adds seven write tools with writes enabled, and nothing else", async () => {
+  it("adds eight write tools with writes enabled, and nothing else", async () => {
     const off = await toolNames(await connect());
     const on = await toolNames(await connect({ APPLE_SAFARI_ALLOW_WRITES: "true" }));
     expect(on.filter((n) => !off.includes(n))).toEqual([
       // Three Apple Events: two that move the browser between pages and one
       // that closes the tabs an agent opened…
       "apple_safari_add_reading_list_item",
-      // …and four that act inside one, through the extension, sending no
+      // …and five that act inside one, through the extension, sending no
       // Apple Event at all.
       "apple_safari_click",
       "apple_safari_close_tabs",
       "apple_safari_fill",
+      "apple_safari_key",
       "apple_safari_open_url",
       "apple_safari_scroll",
       "apple_safari_submit",

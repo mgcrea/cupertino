@@ -422,15 +422,7 @@
         truncated = true;
         break;
       }
-      let id = idOf.get(el);
-      if (!id) {
-        id = PAGE + "-e" + nextId++;
-        idOf.set(el, id);
-      }
-      // Set every time, not only when minted: an element the page took out and
-      // put back (a framework moving a node) was retired, and is live again.
-      handles.set(id, el);
-      retired.delete(id);
+      const id = handleFor(el);
       found.push({
         id,
         kind: k,
@@ -452,6 +444,23 @@
       // older content script returned whole, ignoring a filter it never knew.
       ...(filtered ? { filtered: true } : {}),
     };
+  }
+
+  /**
+   * The id this element answers to, minted on first sight.
+   *
+   * Set in `handles` every time, not only when minted: an element the page took
+   * out and put back (a framework moving a node) was retired, and is live again.
+   */
+  function handleFor(el) {
+    let id = idOf.get(el);
+    if (!id) {
+      id = PAGE + "-e" + nextId++;
+      idOf.set(el, id);
+    }
+    handles.set(id, el);
+    retired.delete(id);
+    return id;
   }
 
   function resolve(id) {
@@ -763,6 +772,208 @@
     return optionText(match);
   }
 
+  /**
+   * The keys `key` can press, with the legacy `keyCode` old handlers still read.
+   *
+   * Navigation keys only. A content script's KeyboardEvent arrives with
+   * `isTrusted: false`, so the browser runs no default action for it: no
+   * character is typed, no Backspace deletes, no Space clicks. What a page does
+   * in its OWN key handlers does run — a menu that opens on ArrowDown, a
+   * dialog that closes on Escape, a chat box that sends on Enter — and that is
+   * what these are for. Text is typed with `fill`, a form sent with `submit`.
+   */
+  const KEYS = {
+    Tab: { code: "Tab", keyCode: 9 },
+    Enter: { code: "Enter", keyCode: 13 },
+    Escape: { code: "Escape", keyCode: 27 },
+    ArrowUp: { code: "ArrowUp", keyCode: 38 },
+    ArrowDown: { code: "ArrowDown", keyCode: 40 },
+    ArrowLeft: { code: "ArrowLeft", keyCode: 37 },
+    ArrowRight: { code: "ArrowRight", keyCode: 39 },
+    Home: { code: "Home", keyCode: 36 },
+    End: { code: "End", keyCode: 35 },
+    PageUp: { code: "PageUp", keyCode: 33 },
+    PageDown: { code: "PageDown", keyCode: 34 },
+  };
+
+  /** What can take focus from the keyboard, before tabindex and visibility. */
+  const FOCUSABLE = [
+    "a[href]",
+    "area[href]",
+    "button",
+    "input:not([type=hidden])",
+    "select",
+    "textarea",
+    "iframe",
+    "summary",
+    "[tabindex]",
+    "[contenteditable]",
+  ].join(",");
+
+  function tabIndexOf(el) {
+    return typeof el.tabIndex === "number" ? el.tabIndex : 0;
+  }
+
+  /**
+   * The page's Tab order, as the HTML standard lays it out: positive
+   * `tabindex` first, by value and then document order, then everything at 0
+   * in document order. A radio group is one stop, at its checked radio or, with
+   * none checked, its first. Shadow roots and frames are not entered.
+   *
+   * The standard's order, not Safari's default one: Safari skips links and
+   * buttons unless "Press Tab to highlight each item" is on, and an order that
+   * changed with a setting nobody can read would make the answer unpredictable.
+   * The result says where focus landed, which settles it either way.
+   */
+  function tabOrder() {
+    const candidates = Array.from(document.querySelectorAll(FOCUSABLE)).filter((el) => {
+      if (el.disabled === true) return false;
+      if (typeof el.tabIndex === "number" && el.tabIndex < 0) return false;
+      if (el.getAttribute?.("contenteditable") === "false") return false;
+      return visible(el);
+    });
+    const kept = candidates.filter((el) => {
+      if (String(el.tagName).toLowerCase() !== "input") return true;
+      if ((el.getAttribute("type") || "").toLowerCase() !== "radio") return true;
+      const name = el.getAttribute("name");
+      if (!name) return true;
+      const group = candidates.filter(
+        (o) =>
+          String(o.tagName).toLowerCase() === "input" &&
+          (o.getAttribute("type") || "").toLowerCase() === "radio" &&
+          o.getAttribute("name") === name &&
+          (o.form || null) === (el.form || null),
+      );
+      const checked = group.find((o) => o.checked === true);
+      return checked ? checked === el : group[0] === el;
+    });
+    const positive = kept
+      .filter((el) => tabIndexOf(el) > 0)
+      .map((el, i) => [el, i])
+      .toSorted((a, b) => tabIndexOf(a[0]) - tabIndexOf(b[0]) || a[1] - b[1])
+      .map(([el]) => el);
+    return positive.concat(kept.filter((el) => tabIndexOf(el) <= 0));
+  }
+
+  /**
+   * Where Tab (or Shift-Tab) takes focus from `from`.
+   *
+   * An element outside the order — the body, a div a click focused, a field
+   * with `tabindex=-1` — moves to the first stop after it in the document, as
+   * a browser does, so Tab from "nothing focused" lands on the first field.
+   */
+  function nextInTabOrder(from, backwards) {
+    const order = tabOrder();
+    if (order.length === 0) return null;
+    let at = order.indexOf(from);
+    if (at === -1) {
+      if (!from || from === document.body || from === document.documentElement) {
+        return backwards ? order[order.length - 1] : order[0];
+      }
+      // FOLLOWING (4), which a descendant also is: Tab from a focused dialog
+      // goes into it.
+      const after = (el) =>
+        typeof from.compareDocumentPosition === "function" &&
+        (from.compareDocumentPosition(el) & 4) !== 0;
+      const firstAfter = order.findIndex(after);
+      if (backwards) {
+        return firstAfter === -1 ? order[order.length - 1] : order[firstAfter - 1] || null;
+      }
+      return firstAfter === -1 ? null : order[firstAfter];
+    }
+    at += backwards ? -1 : 1;
+    return order[at] || null;
+  }
+
+  function keyEvent(type, name, spec, shift) {
+    const event = new KeyboardEvent(type, {
+      key: name,
+      code: spec.code,
+      shiftKey: shift,
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+    });
+    // `keyCode` and `which` are not in the init dictionary, and handlers older
+    // than `key` still read nothing else, so an Escape they cannot recognise
+    // would close nothing.
+    for (const prop of ["keyCode", "which"]) {
+      try {
+        Object.defineProperty(event, prop, { get: () => spec.keyCode });
+      } catch {
+        // A browser that will not let it be shadowed still delivers `key`.
+      }
+    }
+    return event;
+  }
+
+  /** The element as the answer names it: its id, so the caller can act on it next. */
+  function describeFocus(el) {
+    if (!el || el === document.body || el === document.documentElement) return null;
+    return { id: handleFor(el), kind: kind(el), label: label(el) };
+  }
+
+  /**
+   * Press a key, on an element or on whatever has focus.
+   *
+   * keydown, then (for Enter) keypress, then keyup, the order a person's press
+   * makes, each bubbling and cancelable. The page's own handlers run; the
+   * browser's default action does not, because the events are untrusted —
+   * except for Tab, whose default this performs itself: when the page did not
+   * cancel the keydown, focus moves to the next stop in the Tab order (the
+   * previous with `shift`), which fires the blur and focus events a framework
+   * validates on. keyup goes where focus ended, as it does for a person.
+   *
+   * With an element, it is focused first, as a click into it would.
+   */
+  function key(id, name, shift) {
+    const spec = Object.prototype.hasOwnProperty.call(KEYS, name) ? KEYS[name] : null;
+    if (!spec) {
+      throw new Error('No key "' + name + '". This presses ' + Object.keys(KEYS).join(", ") + ".");
+    }
+    let target;
+    if (id != null) {
+      target = resolve(id);
+      if (isDisabled(target)) {
+        throw new Error(
+          'Element "' + id + '" is disabled on the page; a person could not press a key in it.',
+        );
+      }
+      target.scrollIntoView?.({ block: "center", behavior: "instant" });
+      target.focus?.();
+    } else {
+      target = document.activeElement || document.body;
+    }
+    const shiftKey = shift === true;
+    const sentTo = describeFocus(target);
+    const proceeded = target.dispatchEvent(keyEvent("keydown", name, spec, shiftKey));
+    if (name === "Enter" && proceeded) {
+      target.dispatchEvent(keyEvent("keypress", name, spec, shiftKey));
+    }
+    let moved = false;
+    if (name === "Tab" && proceeded) {
+      const next = nextInTabOrder(target, shiftKey);
+      if (next) {
+        next.focus();
+        next.scrollIntoView?.({ block: "nearest", behavior: "instant" });
+      } else {
+        target.blur?.();
+      }
+      moved = true;
+    }
+    const now = document.activeElement || document.body;
+    now.dispatchEvent(keyEvent("keyup", name, spec, shiftKey));
+    return {
+      pressed: (shiftKey ? "Shift+" : "") + name,
+      sentTo,
+      // The page cancelled the keydown: its handler took the key, and for Tab
+      // that means focus was left where the page put it.
+      ...(proceeded ? {} : { prevented: true }),
+      ...(name === "Tab" ? { focusMoved: moved } : {}),
+      focused: describeFocus(document.activeElement),
+    };
+  }
+
   function scroll(direction) {
     const by = direction === "up" ? -window.innerHeight * 0.8 : window.innerHeight * 0.8;
     window.scrollBy({ top: by, behavior: "instant" });
@@ -1049,6 +1260,7 @@
       return named && typed && typed.startsWith(named) ? undefined : result.data.label;
     }
     if (command.action === "submit") return result.data.button;
+    if (command.action === "key") return result.data.pressed;
     return undefined;
   }
 
@@ -1108,7 +1320,10 @@
       // the click is the wrong place to find out what — a single-page app that
       // has moved on since the enumeration lands here too, and says so.
       if (
-        (command.action === "click" || command.action === "fill" || command.action === "submit") &&
+        (command.action === "click" ||
+          command.action === "fill" ||
+          command.action === "submit" ||
+          (command.action === "key" && command.elementId != null)) &&
         typeof command.url === "string" &&
         command.url !== location.href
       ) {
@@ -1141,6 +1356,8 @@
           return { ok: true, data: fill(command.elementId, command.text ?? "") };
         case "scroll":
           return { ok: true, data: scroll(command.direction) };
+        case "key":
+          return { ok: true, data: key(command.elementId, command.key, command.shift) };
         case "submit":
           return { ok: true, data: submit(command.elementId) };
         case "find":

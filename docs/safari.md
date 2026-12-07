@@ -811,7 +811,7 @@ This has to be measured before the tool is trusted with a Safari that uses Tab G
 ## Acting on a page, built
 
 **Shipped:** `apple_safari_page_elements`, `apple_safari_click`, `apple_safari_fill`,
-`apple_safari_scroll`, `apple_safari_submit` and `apple_safari_wait_for`. This is the capability `do JavaScript` would have bought, taken through the
+`apple_safari_scroll`, `apple_safari_submit`, `apple_safari_key` and `apple_safari_wait_for`. This is the capability `do JavaScript` would have bought, taken through the
 extension instead, and it is the first lane in the bundle that needs **no TCC grant of any kind**.
 
 ### The channel, and the two candidates it beat

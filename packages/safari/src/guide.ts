@@ -61,6 +61,11 @@ just as a navigation does.
 
 \`fill\` does not submit. Click the submit button separately.
 
+A page that checks a field when it loses focus, or an autocomplete that wants a
+key, gets one from \`apple_safari_key\`: Tab moves to the next field (the key's
+default this lane performs itself), Escape and the arrows reach the page's own
+handlers. Enter does NOT submit a form from here; use \`apple_safari_submit\`.
+
 **Two things that make this fail, both worth checking rather than assuming.**
 A code may be expired — nothing here can tell, so if the user has been waiting,
 ask them to trigger a new one. And a site that splits the code across six

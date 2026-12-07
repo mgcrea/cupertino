@@ -32,7 +32,7 @@ import { compact, fail, ok, pageUrlArg, resolvePageUrl, wrapResult } from "./uti
  *
  * `page_elements` is registered always: it changes nothing, and asking what is
  * on a page is the same class of act as reading its text, which this surface
- * already does. The three that ACT are behind `allowWrites`, because a click
+ * already does. The verbs that ACT are behind `allowWrites`, because a click
  * can buy something.
  */
 const elementIdArg = z
@@ -246,6 +246,21 @@ export const registerElementTools = (server: McpServer, client: AppleSafariClien
   );
 };
 
+/** What apple_safari_key presses; `actions.js` holds the same list as `KEYS`. */
+export const PAGE_KEYS = [
+  "Tab",
+  "Enter",
+  "Escape",
+  "ArrowUp",
+  "ArrowDown",
+  "ArrowLeft",
+  "ArrowRight",
+  "Home",
+  "End",
+  "PageUp",
+  "PageDown",
+] as const;
+
 const DEFAULT_WAIT_SECONDS = 10;
 const MAX_WAIT_SECONDS = 60;
 
@@ -352,6 +367,55 @@ export const registerActionTools = (server: McpServer, client: AppleSafariClient
       wrapResult(async () => {
         const result = await client.pageAction({ action: "fill", url, elementId, text });
         if (!result.ok) return fail(result.error ?? "The field could not be filled.");
+        return ok(compact({ ...(result.data as Record<string, unknown>), url }));
+      }),
+  );
+
+  server.registerTool(
+    "apple_safari_key",
+    {
+      description: describeReach(
+        "Press a key on an open page: Tab or Shift+Tab to move to the next or previous field, " +
+          "Escape to close a menu or dialog, the arrows, Home, End, PageUp or PageDown to move " +
+          "in a list, a menu or an autocomplete, Enter for a page that acts on it in its own " +
+          "handler (a chat box, a search field outside any form). With `elementId` the element " +
+          "is focused first and the key goes to it; without, it goes to whatever has focus, " +
+          "which after apple_safari_fill is the field just filled.\n\n" +
+          "The page's own key handlers run; the browser's built-in response does NOT, because a " +
+          "key sent from the extension is untrusted — except for Tab, whose focus move this " +
+          "performs itself, firing the blur and focus events a form validates on. So Enter " +
+          "does not submit a form (use apple_safari_submit), and nothing here types text (use " +
+          "apple_safari_fill). `focused` names the element that has focus afterwards, with an " +
+          "id to act on next; `prevented: true` means the page cancelled the key, and for Tab " +
+          "that focus stayed where the page put it. Tab follows the standard order, links and " +
+          "buttons included, and does not enter frames or shadow roots. NOT idempotent: a key " +
+          "can act, like a click.",
+      ),
+      inputSchema: z.object({
+        url: urlArg,
+        key: z
+          .enum(PAGE_KEYS)
+          .describe("The key to press. Tab with `shift: true` moves backwards."),
+        shift: z.boolean().optional().describe("Hold Shift. Defaults to false."),
+        elementId: elementIdArg
+          .optional()
+          .describe(
+            "An element id from apple_safari_page_elements to focus and press the key in. " +
+              "Leave out to press it wherever focus already is.",
+          ),
+      }),
+      annotations: { readOnlyHint: false, idempotentHint: false, openWorldHint: true },
+    },
+    async ({ url, key, shift, elementId }) =>
+      wrapResult(async () => {
+        const result = await client.pageAction({
+          action: "key",
+          url,
+          key,
+          shift: shift === true,
+          elementId,
+        });
+        if (!result.ok) return fail(result.error ?? "The key was not pressed.");
         return ok(compact({ ...(result.data as Record<string, unknown>), url }));
       }),
   );

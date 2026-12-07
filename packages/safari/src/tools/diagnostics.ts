@@ -94,9 +94,9 @@ export const buildDiagnostics = async (
       },
       writes: client.config.allowWrites
         ? "enabled — open_url, add_reading_list_item and close_tabs (Apple Events), plus " +
-          "click, fill, submit and scroll (extension, no Apple Event)"
+          "click, fill, submit, key and scroll (extension, no Apple Event)"
         : "off — set APPLE_SAFARI_ALLOW_WRITES to enable open_url, add_reading_list_item, " +
-          "close_tabs, click, fill, submit and scroll. They are not registered at all, so they " +
+          "close_tabs, click, fill, submit, key and scroll. They are not registered at all, so they " +
           "do not appear in " +
           "the tool list.",
       codes: client.config.allowCodes

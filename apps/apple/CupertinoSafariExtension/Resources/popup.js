@@ -35,6 +35,7 @@
     fill: "filled",
     submit: "submitted",
     scroll: "scrolled",
+    key: "pressed",
     find: "searched the page",
     codes: "looked for codes",
     netList: "listed requests",

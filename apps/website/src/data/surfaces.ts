@@ -485,6 +485,7 @@ export const SURFACES: readonly Surface[] = [
       "apple_safari_fill",
       "apple_safari_scroll",
       "apple_safari_submit",
+      "apple_safari_key",
     ],
     // A read, and still not in `read`. The extension can see a 2FA code a page
     // is showing, so that goes behind its own flag rather than arriving with

@@ -1318,3 +1318,54 @@ describe("apple_safari_wait_for", () => {
     expect(ext.seen[0]?.url).toBe("https://shop.example/thanks");
   });
 });
+
+describe("apple_safari_key", () => {
+  it("sends the page a key, routed by the element's page load when given one", async () => {
+    const dirs = paths();
+    const ext = fakeExtension(dirs, () => ({
+      ok: true,
+      data: { pressed: "Tab", focusMoved: true, focused: { id: "3f9a2c1d-e5", label: "Password" } },
+    }));
+    running = ext;
+    const c = await connect(dirs.pages);
+    const r = await call(c, "apple_safari_key", {
+      url: "https://shop.example/login",
+      key: "Tab",
+      elementId: "3f9a2c1d-e4",
+    });
+    expect(r.isError).toBe(false);
+    expect(ext.seen[0]).toMatchObject({
+      action: "key",
+      key: "Tab",
+      shift: false,
+      elementId: "3f9a2c1d-e4",
+      page: "3f9a2c1d",
+    });
+    expect(r.json()).toMatchObject({ focused: { id: "3f9a2c1d-e5" } });
+  });
+
+  it("presses on whatever has focus when no element is named", async () => {
+    const dirs = paths();
+    const ext = fakeExtension(dirs, () => ({ ok: true, data: { pressed: "Shift+Tab" } }));
+    running = ext;
+    const c = await connect(dirs.pages);
+    const r = await call(c, "apple_safari_key", {
+      url: "https://shop.example/login",
+      key: "Tab",
+      shift: true,
+    });
+    expect(r.isError).toBe(false);
+    expect(ext.seen[0]).toMatchObject({ action: "key", key: "Tab", shift: true });
+    expect(ext.seen[0]?.page).toBeUndefined();
+  });
+
+  it("refuses a key outside the list before reaching the page", async () => {
+    const dirs = paths();
+    const ext = fakeExtension(dirs, () => ({ ok: true, data: {} }));
+    running = ext;
+    const c = await connect(dirs.pages);
+    const r = await call(c, "apple_safari_key", { url: "https://x.example/", key: "a" });
+    expect(r.isError).toBe(true);
+    expect(ext.seen).toHaveLength(0);
+  });
+});

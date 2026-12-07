@@ -900,11 +900,23 @@ export class AppleSafariClient {
    */
   async pageAction(
     input: {
-      action: "elements" | "click" | "fill" | "scroll" | "submit" | "find" | "codes" | "read";
+      action:
+        | "elements"
+        | "click"
+        | "fill"
+        | "scroll"
+        | "submit"
+        | "key"
+        | "find"
+        | "codes"
+        | "read";
       url?: string | undefined;
       elementId?: string | undefined;
       text?: string | undefined;
       direction?: "up" | "down" | undefined;
+      /** `key`: which key, and whether Shift is held. */
+      key?: string | undefined;
+      shift?: boolean | undefined;
       limit?: number | undefined;
       format?: "text" | "html" | undefined;
       maxChars?: number | undefined;

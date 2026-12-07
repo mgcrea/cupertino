@@ -14,14 +14,14 @@ import { registerWriteTools } from "./writes.js";
 
 export type ToolContext = {
   /**
-   * Gates the seven tools that change something outside this process, across two
+   * Gates the eight tools that change something outside this process, across two
    * lanes that have nothing in common but this flag.
    *
    * `open_url`, `add_reading_list_item` and `close_tabs` are Apple Events, so with writes off
    * this server sends an Apple Event for exactly one thing — reading live tabs —
    * and changes nothing anywhere.
    *
-   * `click`, `fill`, `submit` and `scroll` act INSIDE a page and send no Apple Event at
+   * `click`, `fill`, `submit`, `key` and `scroll` act INSIDE a page and send no Apple Event at
    * all. They reach the page through the Safari extension, which Safari
    * consents to one website at a time, so their real gate is a per-site grant
    * the user can see and revoke; this flag is the second lock rather than the

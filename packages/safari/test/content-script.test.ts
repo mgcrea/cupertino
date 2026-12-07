@@ -1273,3 +1273,195 @@ describe("filters, find and submit", () => {
     expect(submitted).toEqual([]);
   });
 });
+
+/** The label of what has focus in a `key` test page. */
+const focusedLabel = (doc: Record<string, unknown>): string =>
+  (doc.activeElement as { getAttribute: (n: string) => string }).getAttribute("aria-label");
+
+/** The id `elements` hands out for the element labelled `label`. */
+const idLabelled = (run: (c: unknown) => { data: Record<string, never> }, label: string): string =>
+  (
+    run({ action: "elements", limit: 10 }).data.elements as unknown as {
+      id: string;
+      label: string;
+    }[]
+  ).find((e) => e.label === label)!.id;
+
+/**
+ * Keys. A content script's KeyboardEvent is untrusted, so the browser runs no
+ * default action for it: Tab would move nothing. `key` sends the events for the
+ * page's own handlers and performs Tab's focus move itself.
+ */
+describe("key", () => {
+  type Run = (c: unknown) => { ok: boolean; data: Record<string, never>; error?: string };
+
+  class FakeKeyboardEvent {
+    type: string;
+    key: string;
+    shiftKey: boolean;
+    defaultPrevented = false;
+    constructor(type: string, init: { key: string; shiftKey: boolean }) {
+      this.type = type;
+      this.key = init.key;
+      this.shiftKey = init.shiftKey;
+    }
+    get keyCode() {
+      return 0;
+    }
+    preventDefault() {
+      this.defaultPrevented = true;
+    }
+  }
+
+  type Seen = { on: string; type: string; key: string; keyCode: number; shift: boolean };
+
+  const page = (
+    build: (doc: { activeElement: unknown }, seen: Seen[]) => Record<string, unknown>[],
+  ) => {
+    const seen: Seen[] = [];
+    const window: Record<string, unknown> = { innerHeight: 800, innerWidth: 1200 };
+    const body = { tagName: "BODY", dispatchEvent: () => true };
+    const doc: Record<string, unknown> = { activeElement: body, body };
+    const elements = build(doc as { activeElement: unknown }, seen);
+    elements.forEach((e, i) => {
+      e.compareDocumentPosition = (other: unknown) => {
+        const j = elements.indexOf(other as Record<string, unknown>);
+        return j > i ? 4 : 2;
+      };
+    });
+    Object.assign(doc, {
+      querySelectorAll: () => elements,
+      getElementById: () => null,
+    });
+    const context = createContext({
+      crypto: webcrypto,
+      window,
+      location: { href: "https://shop.example/checkout" },
+      document: doc,
+      KeyboardEvent: FakeKeyboardEvent,
+      getComputedStyle: () => ({ visibility: "visible", display: "block", opacity: "1" }),
+    });
+    runInContext(SOURCE, context);
+    return { run: window.cupertinoRunCommand as Run, seen, doc, body };
+  };
+
+  const field = (
+    name: string,
+    doc: { activeElement: unknown },
+    seen: Seen[],
+    extra: Record<string, unknown> = {},
+    attrs: Attrs = {},
+  ) => {
+    const self: Record<string, unknown> = el(
+      "input",
+      { "aria-label": name, ...attrs },
+      {
+        tabIndex: 0,
+        scrollIntoView: () => {},
+        focus: () => {
+          doc.activeElement = self;
+        },
+        blur: () => {
+          if (doc.activeElement === self) doc.activeElement = (doc as { body?: unknown }).body;
+        },
+        dispatchEvent: (e: FakeKeyboardEvent) => {
+          seen.push({ on: name, type: e.type, key: e.key, keyCode: e.keyCode, shift: e.shiftKey });
+          return !e.defaultPrevented;
+        },
+        ...extra,
+      },
+    );
+    return self;
+  };
+
+  it("moves focus to the next field on Tab, and names where it landed", () => {
+    const { run, seen, doc } = page((d, log) => [
+      field("Email", d, log),
+      field("Password", d, log, {}, { type: "password" }),
+    ]);
+    const email = idLabelled(run, "Email");
+    const out = run({ action: "key", key: "Tab", elementId: email });
+    expect(out.ok).toBe(true);
+    expect(focusedLabel(doc)).toBe("Password");
+    expect(out.data).toMatchObject({
+      pressed: "Tab",
+      focusMoved: true,
+      sentTo: { id: email, label: "Email" },
+      focused: { label: "Password", kind: "textfield" },
+    });
+    // keydown where the key was pressed, keyup where focus ended, as for a person.
+    expect(seen.map((s) => [s.on, s.type, s.keyCode])).toEqual([
+      ["Email", "keydown", 9],
+      ["Password", "keyup", 9],
+    ]);
+  });
+
+  it("moves backwards on Shift+Tab, from whatever has focus", () => {
+    const { run, doc } = page((d, log) => [field("A", d, log), field("B", d, log)]);
+    run({ action: "key", key: "Tab" });
+    expect(focusedLabel(doc)).toBe("A");
+    run({ action: "key", key: "Tab" });
+    const out = run({ action: "key", key: "Tab", shift: true });
+    expect(out.data).toMatchObject({ pressed: "Shift+Tab", focused: { label: "A" } });
+  });
+
+  it("skips disabled fields and tabindex -1, and honours a positive tabindex first", () => {
+    const { run, doc } = page((d, log) => [
+      field("First", d, log),
+      field("Off", d, log, { disabled: true }),
+      field("Hidden", d, log, { tabIndex: -1 }),
+      field("Last", d, log),
+      field("Jump", d, log, { tabIndex: 1 }),
+    ]);
+    run({ action: "key", key: "Tab" });
+    expect(focusedLabel(doc)).toBe("Jump");
+    run({ action: "key", key: "Tab" });
+    expect(focusedLabel(doc)).toBe("First");
+    run({ action: "key", key: "Tab" });
+    expect(focusedLabel(doc)).toBe("Last");
+  });
+
+  it("leaves focus alone when the page cancels the Tab", () => {
+    const { run, doc } = page((d, log) => [
+      field("Combo", d, log, {
+        dispatchEvent: (e: FakeKeyboardEvent) => {
+          log.push({ on: "Combo", type: e.type, key: e.key, keyCode: e.keyCode, shift: false });
+          if (e.type === "keydown") e.preventDefault();
+          return !e.defaultPrevented;
+        },
+      }),
+      field("Next", d, log),
+    ]);
+    const out = run({ action: "key", key: "Tab", elementId: idLabelled(run, "Combo") });
+    expect(out.data).toMatchObject({
+      prevented: true,
+      focusMoved: false,
+      focused: { label: "Combo" },
+    });
+    expect(focusedLabel(doc)).toBe("Combo");
+  });
+
+  it("sends Escape to the page's handler with the keyCode old handlers read", () => {
+    const { run, seen } = page((d, log) => [field("Search", d, log)]);
+    const out = run({ action: "key", key: "Escape", elementId: idLabelled(run, "Search") });
+    expect(out.ok).toBe(true);
+    expect(out.data.focusMoved).toBeUndefined();
+    expect(seen.map((s) => [s.type, s.key, s.keyCode])).toEqual([
+      ["keydown", "Escape", 27],
+      ["keyup", "Escape", 27],
+    ]);
+  });
+
+  it("fires keypress for Enter, between keydown and keyup", () => {
+    const { run, seen } = page((d, log) => [field("Message", d, log)]);
+    run({ action: "key", key: "Enter", elementId: idLabelled(run, "Message") });
+    expect(seen.map((s) => s.type)).toEqual(["keydown", "keypress", "keyup"]);
+  });
+
+  it("refuses a key it does not press, naming the ones it does", () => {
+    const { run } = page((d, log) => [field("A", d, log)]);
+    const out = run({ action: "key", key: "Backspace" });
+    expect(out.ok).toBe(false);
+    expect(out.error).toContain("Tab, Enter, Escape");
+  });
+});

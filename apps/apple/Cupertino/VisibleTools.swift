@@ -33,6 +33,7 @@ nonisolated enum VisibleTools {
     case fillingPage
     case scrollingPage
     case submittingPage
+    case pressingKeyInPage
     case closingTabs
     case openingPlace
   }
@@ -66,6 +67,7 @@ nonisolated enum VisibleTools {
     "apple_safari_fill": .fillingPage,
     "apple_safari_scroll": .scrollingPage,
     "apple_safari_submit": .submittingPage,
+    "apple_safari_key": .pressingKeyInPage,
     "apple_safari_close_tabs": .closingTabs,
     "apple_maps_add_favorite": .openingPlace,
     "apple_maps_save_place": .openingPlace,

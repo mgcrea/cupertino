@@ -74,12 +74,13 @@ which the user can see and revoke per site.
 | `apple_safari_fill`                  | type into one                           |
 | `apple_safari_scroll`                | scroll a page                           |
 | `apple_safari_submit`                | submit the form an element belongs to   |
+| `apple_safari_key`                   | press Tab, Escape, an arrow, Enter…     |
 
 ## Configuration
 
 | Variable                               | Default       |                                                       |
 | -------------------------------------- | ------------- | ----------------------------------------------------- |
-| `APPLE_SAFARI_ALLOW_WRITES`            | off           | Register the seven write tools at all.                |
+| `APPLE_SAFARI_ALLOW_WRITES`            | off           | Register the eight write tools at all.                |
 | `APPLE_SAFARI_ALLOW_CODES`             | off           | One-time codes — see below.                           |
 | `APPLE_SAFARI_ALLOW_NETWORK`           | off           | Network capture — see below.                          |
 | `APPLE_SAFARI_ALLOW_COOKIES`           | off           | Reading cookies — see below.                          |
