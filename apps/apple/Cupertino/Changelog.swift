@@ -220,7 +220,31 @@ nonisolated enum Changelog {
   /// literal, and this one is releases of sections of entries of strings — the
   /// exact shape that turns into a multi-second type-check with no diagnostic.
   // swift-format-ignore
-  static let releases: [Release] = [v1_45_1, v1_45_0, v1_44_1, v1_44_0, v1_43_0]
+  static let releases: [Release] = [v1_46_0, v1_45_1, v1_45_0, v1_44_1, v1_44_0]
+
+  // swift-format-ignore
+  private static let v1_46_0: Release = Release(
+    version: "1.46.0",
+    date: "2026-12-10",
+    sections: [
+      Section(
+        name: "Added",
+        lead: [],
+        entries: [
+          Entry(
+            ordinal: 0,
+            headline: "Safari attaches files to a page's upload fields.",
+            body: [
+              "A drop zone (\"drag your document here\") hides its file input, so agents could not see it and asked you to drag the documents in by hand. `apple_safari_page_elements` now lists it as `kind: \"file\"`, with the types it accepts, and `apple_safari_fill` takes `files`, the paths of the documents, and attaches them as the file picker would. A file of a type the field does not take, or a second file in a one-file field, is refused before anything is attached. Up to 10 MB at a time, and never a file from `~/Library` other than iCloud Drive, where Mail, Messages and other apps keep their data.",
+            ]),
+          Entry(
+            ordinal: 1,
+            headline: "Safari presses keys in a page.",
+            body: [
+              "`apple_safari_key` presses Tab or Shift-Tab to move between fields, so a form that checks a field when you leave it gets the chance, and Escape, Enter, the arrows, Home, End and Page Up/Down for menus, dialogs and autocompletes. The answer names what has focus afterwards. Enter does not submit a form; `apple_safari_submit` does.",
+            ]),
+        ]),
+    ])
 
   // swift-format-ignore
   private static let v1_45_1: Release = Release(
@@ -330,35 +354,6 @@ nonisolated enum Changelog {
             headline: "A server starts only when a session first needs it.",
             body: [
               "Every session used to start one node process per surface (Mail, Notes, Reminders and six more) the moment its client connected, whether or not it ever called one, at about 18 MB each. Cupertino now answers the handshake and the tool, prompt and resource lists itself, from what an identical server already replied, and starts the server at the session's first real call, which takes about 70 to 95 ms longer. A session that only connects and lists costs no process at all. Right after Cupertino launches nothing is recorded yet, so the first sessions still start their servers. `defaults write io.mgcrea.cupertino deferServerSpawn -bool false` turns it off for new connections.",
-            ]),
-        ]),
-    ])
-
-  // swift-format-ignore
-  private static let v1_43_0: Release = Release(
-    version: "1.43.0",
-    date: "2026-11-20",
-    sections: [
-      Section(
-        name: "Added",
-        lead: [],
-        entries: [
-          Entry(
-            ordinal: 0,
-            headline: "Click Cupertino's icon in Safari to see the tab in front.",
-            body: [
-              "A popover says whether the page can reach Cupertino right now: ready, still connecting, stalled since a given time, or not running there and why. Reload tab is one click away, which is what brings a stalled tab back. It shows a network recording an agent left on the tab, with Stop and Clear, and the last ten things agents did on the page (clicked \"Rechercher\", filled \"Nom\", read cookies), by verb and label, never what was typed. It asks the page directly, so it still works when Safari has stopped the extension's background worker. It adds no permission.",
-            ]),
-        ]),
-      Section(
-        name: "Changed",
-        lead: [],
-        entries: [
-          Entry(
-            ordinal: 1,
-            headline: "A Safari timeout no longer blames a setting when Safari stopped the extension's worker.",
-            body: [
-              "Safari can stop the extension's background worker while tabs are open, and pages then cannot reach it until one reloads. `page_elements`, `click` and the other page tools used to say the extension was \"most likely just switched off\" or \"not running in Safari\", which sent agents to Settings for a switch nobody had touched. They now name the stopped worker and say to reload the tab first. When a page was captured well after its site's last poll, which shows the extension is on and only the polls are getting lost, they say so and leave Settings out.",
             ]),
         ]),
     ])

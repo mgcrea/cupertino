@@ -6,11 +6,29 @@ Notable changes to this repository. The format follows
 
 <!-- <generated:version> generated from package.json by `make version` — do not edit by hand -->
 
-Releases are tagged per artifact, and a tag names what it publishes: `mail-v1.45.1`,
-`notes-v1.45.1`, `reminders-v1.45.1`, `core-v1.45.1` for the npm packages, and `app-v1.45.1` for the
+Releases are tagged per artifact, and a tag names what it publishes: `mail-v1.46.0`,
+`notes-v1.46.0`, `reminders-v1.46.0`, `core-v1.46.0` for the npm packages, and `app-v1.46.0` for the
 signed macOS app. GitHub release notes are generated from commits; this file is the curated
 summary.
 <!-- </generated:version> -->
+
+## [1.46.0] - 2026-12-10
+
+**Safari attaches documents and presses keys.** Agents can put files from your Mac into a page’s upload fields and drop zones, and press Tab, Escape, Enter and the arrows in a page.
+
+### Added
+
+- **Safari attaches files to a page's upload fields.** A drop zone ("drag your document here")
+  hides its file input, so agents could not see it and asked you to drag the documents in by hand.
+  `apple_safari_page_elements` now lists it as `kind: "file"`, with the types it accepts, and
+  `apple_safari_fill` takes `files`, the paths of the documents, and attaches them as the file
+  picker would. A file of a type the field does not take, or a second file in a one-file field, is
+  refused before anything is attached. Up to 10 MB at a time, and never a file from `~/Library`
+  other than iCloud Drive, where Mail, Messages and other apps keep their data.
+- **Safari presses keys in a page.** `apple_safari_key` presses Tab or Shift-Tab to move between
+  fields, so a form that checks a field when you leave it gets the chance, and Escape, Enter, the
+  arrows, Home, End and Page Up/Down for menus, dialogs and autocompletes. The answer names what has
+  focus afterwards. Enter does not submit a form; `apple_safari_submit` does.
 
 ## [1.45.1] - 2026-11-28
 
@@ -3818,7 +3836,8 @@ from source.
   keeps every unrelated key, leaves a recoverable backup, migrates a legacy `apple-*` entry only
   when this app wrote it, and cannot leave a truncated config or a stray temp file.
 
-[unreleased]: https://github.com/mgcrea/cupertino/compare/app-v1.45.1...HEAD
+[unreleased]: https://github.com/mgcrea/cupertino/compare/app-v1.46.0...HEAD
+[1.46.0]: https://github.com/mgcrea/cupertino/compare/app-v1.45.1...app-v1.46.0
 [1.45.1]: https://github.com/mgcrea/cupertino/compare/app-v1.45.0...app-v1.45.1
 [1.45.0]: https://github.com/mgcrea/cupertino/compare/app-v1.44.1...app-v1.45.0
 [1.44.1]: https://github.com/mgcrea/cupertino/compare/app-v1.44.0...app-v1.44.1
