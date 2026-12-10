@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -60,12 +60,17 @@ describe("readUploads", () => {
     expect(() => readUploads([link], { home })).toThrow(/~\/Library/);
   });
 
-  it("refuses ~/Library spelled in another case, as APFS allows", () => {
+  /**
+   * Only where the volume ignores case, as a Mac's does: on a case-sensitive
+   * one (the Linux CI runner) `library/` is simply another folder, and there
+   * is no bypass to test.
+   */
+  it("refuses ~/Library spelled in another case, as APFS allows", (ctx) => {
     const put = setup();
     put("Library/Messages/chat.db");
-    expect(() => readUploads([join(home, "library/messages/chat.db")], { home })).toThrow(
-      /~\/Library/,
-    );
+    const lower = join(home, "library/messages/chat.db");
+    if (!existsSync(lower)) ctx.skip();
+    expect(() => readUploads([lower], { home })).toThrow(/~\/Library/);
   });
 
   it("allows iCloud Drive and File Provider folders under ~/Library", () => {
