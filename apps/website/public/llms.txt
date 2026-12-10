@@ -50,7 +50,7 @@ screen, sound, desktop and shell, and the iOS Simulator.
   Guide, with coordinates. The write tools pin and unpin places, save and remove them, and file them
   into Guides, saved through Maps' own data model inside Cupertino; they exist only when Cupertino
   hosts the server, and run from npm the package only reads. `@mgcrea/mcp-apple-maps`
-- Safari — 21 tools (9 always registered, 7 write-gated, 1 behind its own flag for reading 2FA
+- Safari — 22 tools (9 always registered, 8 write-gated, 1 behind its own flag for reading 2FA
   codes, 3 behind another for reading a page's network traffic, 1 behind a third for reading the
   cookies of sites you list, never returning a value inline). `@mgcrea/mcp-apple-safari`.
   History, live tabs, bookmarks and the Reading List, plus a bundled Safari extension you enable per

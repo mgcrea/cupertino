@@ -40,7 +40,7 @@ off cannot see that they exist.
 | Calendar    | [`packages/calendar`](packages/calendar)       | implemented — 10 tools, ranges/search/free-time + gated writes                                       |
 | Contacts    | [`packages/contacts`](packages/contacts)       | implemented — 7 tools, resolves handles to names + gated writes                                      |
 | Messages    | [`packages/messages`](packages/messages)       | implemented — 11 tools, chats/search/counts/decoded text + gated send, codes and watches             |
-| Safari      | [`packages/safari`](packages/safari)           | implemented — 21 tools, history/tabs/reading list/page reads + gated writes, codes, network, cookies |
+| Safari      | [`packages/safari`](packages/safari)           | implemented — 22 tools, history/tabs/reading list/page reads + gated writes, codes, network, cookies |
 | Maps        | [`packages/maps`](packages/maps)               | implemented — 13 tools, favourites/Guides/recents + gated writes, which run only in Cupertino        |
 | Voice Memos | [`packages/voice-memos`](packages/voice-memos) | implemented — 11 tools, recordings/folders/search over Apple's transcripts + gated export and edits  |
 | Screen      | —                                              | implemented — 3 tools, ScreenCaptureKit; served in-app, no npm package; off until switched on        |
@@ -324,7 +324,7 @@ it is ~100%. This server decodes them; `textSource` on every result says which l
 | ---------------------------------------------------- | ----------------------------------------------- | --------------------------------------------- |
 | `search_history` `get_page` `read_page` `list_tabs`  | `open_url` `add_reading_list_item` `close_tabs` | `find_codes`                                  |
 | `list_bookmarks` `list_reading_list` `page_elements` | `click` `fill` `scroll` `submit`                | `network_record` `network_list` `network_get` |
-| `wait_for` `diagnostics`                             |                                                 | `cookies`                                     |
+| `wait_for` `diagnostics`                             | `key`                                           | `cookies`                                     |
 
 **The widest write set here, and it splits across two lanes that share nothing but the flag.**
 `open_url` and `add_reading_list_item` are Apple Events that move a real, visible browser, and
