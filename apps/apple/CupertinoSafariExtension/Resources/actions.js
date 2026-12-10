@@ -166,6 +166,20 @@
   }
 
   /**
+   * A file input's name, from its drop zone when it has none of its own.
+   *
+   * An input with no label would otherwise be listed as "input", and a form of
+   * three drop zones as three identical lines. The zone's text ("Drag your
+   * document here or browse") is the next best thing a person reads.
+   */
+  function fileLabel(el, host) {
+    const own = label(el);
+    if (own !== "input" || host === el) return own;
+    const zone = label(host);
+    return zone === host.tagName.toLowerCase() ? own : zone;
+  }
+
+  /**
    * A label on one line, without icon glyphs.
    *
    * Icon fonts draw with Private Use Area characters, which `trim` does not
@@ -276,6 +290,9 @@
       // wrong.
       if (type === "checkbox") return "checkbox";
       if (type === "radio") return "radio";
+      // Set with files, never with text: the browser refuses a `value` write
+      // on one, and calling it a text field sent agents to type a path into it.
+      if (type === "file") return "file";
       return "textfield";
     }
     if (tag === "button") return "button";
@@ -313,6 +330,7 @@
   function describeValue(el, includeCodes, maxValueChars) {
     const k = kind(el);
     if (k === "checkbox" || k === "radio") return { value: null, checked: isChecked(el) };
+    if (k === "file") return describeFiles(el);
     if (k !== "textfield" && k !== "select") return { value: null };
     // A select goes through the same classification as an input:
     // `<select autocomplete="cc-exp-month">` is how most checkouts ask for a
@@ -329,6 +347,43 @@
     // and "is this the page's limit or ours" is exactly the question a caller
     // reviewing a form needs answered.
     return { value: held.slice(0, maxValueChars), valueTruncated: true, valueLength: held.length };
+  }
+
+  /**
+   * A file field: what it takes, and the names of what it holds.
+   *
+   * Names only. The bytes are the person's document, and "is something already
+   * attached, and is it the right one" is answered by the name.
+   */
+  function describeFiles(el) {
+    const names = Array.from(el.files || []).map((f) => f.name);
+    const accept = tidy(el.getAttribute("accept"));
+    return {
+      value: null,
+      ...(names.length > 0 ? { files: names } : {}),
+      ...(accept ? { accept } : {}),
+      ...(el.multiple === true ? { multiple: true } : {}),
+    };
+  }
+
+  /**
+   * Where a file input is on screen, when it is not on screen itself.
+   *
+   * Nearly every upload control hides its input — `display: none` inside a
+   * styled drop zone, as react-dropzone builds them — and draws the zone
+   * instead. The zone is what a person sees and what `inView` is about; the
+   * input is what takes the files. The nearest visible ancestor stands in for
+   * it, short of `body`: an input with no visible box around it is one nobody
+   * could drop onto either.
+   */
+  function fileHost(el) {
+    if (visible(el)) return el;
+    for (let up = el.parentElement; up; up = up.parentElement) {
+      const tag = up.tagName.toLowerCase();
+      if (tag === "body" || tag === "html") return null;
+      if (visible(up)) return up;
+    }
+    return null;
   }
 
   /**
@@ -396,10 +451,12 @@
     // filtered-out nodes as "more" and called a one-match filter truncated.
     let truncated = false;
     for (const el of all) {
-      if (!visible(el)) continue;
       const k = kind(el);
+      // A file input is shown by its drop zone; everything else by itself.
+      const shown = k === "file" ? fileHost(el) : visible(el) ? el : null;
+      if (!shown) continue;
       if (wantKind && k !== wantKind) continue;
-      const text = label(el);
+      const text = k === "file" ? fileLabel(el, shown) : label(el);
       const href = el.tagName.toLowerCase() === "a" ? el.href || null : null;
       if (
         query &&
@@ -408,7 +465,7 @@
       ) {
         continue;
       }
-      const rect = el.getBoundingClientRect();
+      const rect = shown.getBoundingClientRect();
       // Whether it is on screen RIGHT NOW, which is different from existing.
       // A caller choosing between two plausible matches should prefer the one
       // the user can see.
@@ -667,9 +724,18 @@
    * typed. React reads `input`; plenty of hand-written forms only read
    * `change`.
    */
-  function fill(id, text) {
+  function fill(id, text, files) {
     const el = resolve(id);
     const k = kind(el);
+    if (files !== undefined) return attach(id, el, k, files);
+    if (k === "file") {
+      throw new Error(
+        'Element "' +
+          id +
+          '" is a file field, which takes files, not text. Pass `files` with the paths of the ' +
+          "documents to attach.",
+      );
+    }
     // Refused rather than approximated: "fill" a checkbox with "true" has no
     // meaning a caller could rely on, and clicking is already the exact verb.
     if (k === "checkbox" || k === "radio") {
@@ -693,7 +759,7 @@
           '" is a ' +
           k +
           ", not a field, so there is nothing in it to type into. Fill takes a text field, a " +
-          "textarea, an editable region or a select; to act on a " +
+          "textarea, an editable region, a select or, with `files`, a file field; to act on a " +
           k +
           ", click it.",
       );
@@ -718,6 +784,117 @@
     return chose === undefined
       ? { filled: id, label: label(el) }
       : { filled: id, label: label(el), chose };
+  }
+
+  /**
+   * Put files into a file field, as choosing them in the file picker does.
+   *
+   * ## How a page that cannot read the disk gets a file
+   *
+   * It does not read it: the server does, and the bytes come with the command,
+   * base64 in `files[].data`. Here they become `File` objects in a
+   * `DataTransfer`, whose `files` list is the one kind of `FileList` a script
+   * can make, and that list is assigned to the input. Then `input` and
+   * `change`, bubbling, as the picker fires them. React reads a file input
+   * through the native `change` event (react-dropzone's `onChange` on the
+   * hidden input is exactly that), and it keeps no record of `files` to
+   * compare against, so the plain assignment is enough here, unlike `value`.
+   *
+   * ## What it refuses, and why before rather than after
+   *
+   * A file outside `accept`, or a second file in a single-file field, is
+   * refused here, naming the rule. The page would refuse it too, but quietly:
+   * react-dropzone sends it to `onDropRejected`, and the caller, told
+   * `{filled}`, would believe a document was attached that never was.
+   */
+  function attach(id, el, k, files) {
+    if (k !== "file") {
+      throw new Error(
+        'Element "' +
+          id +
+          '" is a ' +
+          k +
+          ", not a file field. A drop zone takes its files through the file input inside it: " +
+          'list the page with kind "file" and use that id.',
+      );
+    }
+    if (!Array.isArray(files) || files.length === 0) {
+      throw new Error("No files to attach.");
+    }
+    if (el.disabled === true) {
+      throw new Error(
+        'Element "' + id + '" is disabled on the page; a person could not attach to it either.',
+      );
+    }
+    if (files.length > 1 && el.multiple !== true) {
+      throw new Error(
+        'Element "' +
+          id +
+          '" takes one file, and ' +
+          files.length +
+          " were given. Attach one, or find the field each document belongs in.",
+      );
+    }
+    const accept = tidy(el.getAttribute("accept"));
+    const refused = files.filter((f) => !accepts(accept, f));
+    if (refused.length > 0) {
+      throw new Error(
+        "This field accepts " +
+          accept +
+          ", and " +
+          refused.map((f) => '"' + f.name + '"' + (f.type ? " (" + f.type + ")" : "")).join(", ") +
+          (refused.length > 1 ? " are" : " is") +
+          " not that. Nothing was attached.",
+      );
+    }
+    if (typeof DataTransfer !== "function" || typeof File !== "function") {
+      throw new Error("This Safari cannot build a file list for a page (no DataTransfer).");
+    }
+    const list = new DataTransfer();
+    for (const f of files) list.items.add(toFile(f));
+    (fileHost(el) || el).scrollIntoView({ block: "center", behavior: "instant" });
+    el.files = list.files;
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+    return {
+      filled: id,
+      label: fileLabel(el, fileHost(el) || el),
+      attached: files.map((f) => f.name),
+    };
+  }
+
+  /**
+   * Whether `accept` lets a file in, read the way the picker reads it: a
+   * `.ext` token by name, `type/*` by family, anything else as a whole type.
+   * No `accept` takes anything.
+   */
+  function accepts(accept, file) {
+    if (!accept) return true;
+    const name = String(file.name || "").toLowerCase();
+    const type = String(file.type || "").toLowerCase();
+    return accept
+      .toLowerCase()
+      .split(",")
+      .map((t) => t.trim())
+      .filter(Boolean)
+      .some((token) =>
+        token.startsWith(".")
+          ? name.endsWith(token)
+          : token.endsWith("/*")
+            ? type.startsWith(token.slice(0, -1))
+            : type === token,
+      );
+  }
+
+  /** One `{name, type, lastModified, data}` from the server, as a `File`. */
+  function toFile(f) {
+    const binary = atob(String(f.data || ""));
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    return new File([bytes], String(f.name), {
+      type: String(f.type || ""),
+      lastModified: typeof f.lastModified === "number" ? f.lastModified : Date.now(),
+    });
   }
 
   /**
@@ -1353,7 +1530,10 @@
         case "click":
           return { ok: true, data: click(command.elementId) };
         case "fill":
-          return { ok: true, data: fill(command.elementId, command.text ?? "") };
+          return {
+            ok: true,
+            data: fill(command.elementId, command.text ?? "", command.files),
+          };
         case "scroll":
           return { ok: true, data: scroll(command.direction) };
         case "key":

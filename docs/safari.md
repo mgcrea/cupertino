@@ -863,8 +863,36 @@ real options, because a wrong option submitted with confidence is worse than one
 checkbox or radio is refused with a pointer to `click`, since "fill with true" is not a verb a
 caller could rely on and a click toggles. A link, a button or any other non-field control is refused
 too: `el.value = text` succeeds on all of them and changes nothing anyone can see, and the old
-answer — `{filled}` — reported typing into a field that did not exist. File inputs remain out of reach — a content script cannot
-read a file from disk, and nothing on this lane can hand it one.
+answer — `{filled}` — reported typing into a field that did not exist.
+
+### File fields
+
+A file input was listed as a text field, and only when the input itself had a box. Almost no upload
+control has one: a drop zone hides its `<input type="file">` (`display: none`, as react-dropzone
+builds them) and draws the zone instead, so the INPI Guichet unique's three attachment zones were
+invisible to `page_elements`, and an agent left the person to drag the documents in by hand.
+
+Now a file input is `kind: "file"`, listed when it or its nearest visible ancestor has a box, named
+by its own label or else the zone's text, and reported with `accept`, `multiple` and the names of
+the `files` it holds. `fill` takes `files`, absolute paths, instead of `text`. The content script
+still cannot read the disk, and the picker is Safari's own window, so the SERVER reads the files
+and their bytes travel base64 with the command, through the same command file, handler and poll as
+anything else. The page makes `File`s of them, puts them in a `DataTransfer` (the one way a script
+gets a `FileList`), assigns that to `input.files`, and fires `input` and `change` as the picker
+does. React reads a file input through the native `change`, and tracks nothing about `files`, so
+no setter trick is needed here.
+
+Refused before anything is attached: a file outside `accept`, read as the picker reads it, and a
+second file in a single-file field. react-dropzone would reject either quietly, through
+`onDropRejected`, after `fill` had already said `{filled}`. Refused by the server: more than 10 MiB
+in all, since the bytes cross Safari's extension messaging, whose limits are not documented; and
+any file under `~/Library` other than iCloud Drive and `CloudStorage`, resolved through links and
+in the case on disk. That last rule exists because this server may run with Full Disk Access the
+agent lacks, and a file field on an allowed site would otherwise carry Mail's or Messages' stores
+off the Mac.
+
+A pure drop target with no input behind it is not handled. A synthetic `drop` would need a
+`DragEvent` built with a `dataTransfer`, untested in Safari, for a markup no form seen so far uses.
 
 ### The page polls, and what that costs
 

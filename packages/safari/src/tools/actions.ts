@@ -56,6 +56,7 @@ const ELEMENT_KINDS = [
   "checkbox",
   "radio",
   "select",
+  "file",
   "control",
 ] as const;
 
@@ -93,6 +94,10 @@ export const registerElementTools = (server: McpServer, client: AppleSafariClien
           'or "mixed"); a select carries the option text it shows in `value`; a greyed-out ' +
           'control is still listed, with `disabled: true`. Radios are `kind: "radio"`, ' +
           "separate from checkboxes, because each group has one answer.\n\n" +
+          'A file upload is `kind: "file"`, listed even when the page hides the input inside ' +
+          "a drop zone (it usually does), named by its label or the zone's text, with `accept` " +
+          "(the types it takes), `multiple`, and `files` (the names it holds). Attach to it " +
+          "with apple_safari_fill and `files`.\n\n" +
           "A text field also carries what it currently holds, in `value` — EXCEPT where the " +
           "field looks like it holds a secret, and then `value` is null and `redacted` says " +
           'which kind. `redacted: "credential"` is a password or a card number and is never ' +
@@ -331,7 +336,8 @@ export const registerActionTools = (server: McpServer, client: AppleSafariClient
     "apple_safari_fill",
     {
       description: describeReach(
-        "Type text into a field on an open page, by an id from apple_safari_page_elements. " +
+        "Type text into a field on an open page, or attach files to a file field, by an id from " +
+          "apple_safari_page_elements. " +
           "Replaces whatever the field held; it does not append. Writes the value the way a " +
           "keystroke does and fires the input and change events, so React and Vue forms register " +
           "the change rather than keeping the old value. It does NOT submit — click the submit " +
@@ -341,6 +347,12 @@ export const registerActionTools = (server: McpServer, client: AppleSafariClient
           "radio is refused — click it instead, after checking `checked`, since a click " +
           "toggles. A link, button or other control is refused as well — it has nothing to " +
           "type into — and so is a disabled field.\n\n" +
+          'On a FILE field (`kind: "file"`, often the hidden input of a drop zone), pass ' +
+          "`files` instead of `text`: absolute paths, read by this server and attached as if " +
+          "chosen in the file picker, replacing what the field held. A file outside the field's " +
+          "`accept`, or a second file in a single-file field, is refused before anything is " +
+          "attached. At most 10 MB in all, and nothing under ~/Library except iCloud Drive. The " +
+          "page usually uploads on attach: list it again to see the document accepted.\n\n" +
           "A one-time 2FA code IS a legitimate thing to put through this, and is the case it " +
           "was built for: read one with apple_safari_find_codes or apple_messages_find_codes, " +
           "then fill it. Check the code is still current first — neither tool can tell an " +
@@ -359,13 +371,32 @@ export const registerActionTools = (server: McpServer, client: AppleSafariClient
         text: z
           .string()
           .max(8_192)
-          .describe("The text to put in the field. An empty string clears it."),
+          .optional()
+          .describe(
+            "The text to put in the field. An empty string clears it. Required, except on a " +
+              "file field, which takes `files` instead.",
+          ),
+        files: z
+          .array(z.string().min(1))
+          .min(1)
+          .max(10)
+          .optional()
+          .describe(
+            'For a file field only (`kind: "file"`): the absolute paths of the files to ' +
+              "attach, in order.",
+          ),
       }),
       annotations: { readOnlyHint: false, idempotentHint: true, openWorldHint: true },
     },
-    async ({ url, elementId, text }) =>
+    async ({ url, elementId, text, files }) =>
       wrapResult(async () => {
-        const result = await client.pageAction({ action: "fill", url, elementId, text });
+        if ((text === undefined) === (files === undefined)) {
+          return fail(
+            "Pass `text` to type into a field, or `files` to attach to a file field — one of " +
+              "the two.",
+          );
+        }
+        const result = await client.pageAction({ action: "fill", url, elementId, text, files });
         if (!result.ok) return fail(result.error ?? "The field could not be filled.");
         return ok(compact({ ...(result.data as Record<string, unknown>), url }));
       }),

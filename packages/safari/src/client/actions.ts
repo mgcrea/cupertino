@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { PageCommandTimeoutError, PreconditionError } from "./errors.js";
+import type { Upload } from "./uploads.js";
 
 /**
  * The command channel: how a tool asks a page to do something.
@@ -83,6 +84,8 @@ export type Command = {
   elementId?: string | undefined;
   /** `fill`: what to type. `find`: what to look for in the page's text. */
   text?: string | undefined;
+  /** `fill` on a file field: the files to attach, read by the server (see `uploads.ts`). */
+  files?: Upload[] | undefined;
   /**
    * `elements` only: keep what matches, applied in the page before its cap.
    * `query` is matched against labels and link addresses, never a value.

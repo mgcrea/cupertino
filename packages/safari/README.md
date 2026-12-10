@@ -202,8 +202,12 @@ Buffer limits: 1,000 records and 50 MiB of bodies per page; bodies are kept up t
 - **Set a form with `fill` and `click`.** `fill` writes through the element's native setter, which
   is what makes React register the change — a plain `el.value =` shows the text and leaves React's
   state on the old value. On a select it takes the option text `page_elements` reports. Checkboxes
-  and radios are clicked, not filled, and a click toggles, so read `checked` first. File inputs
-  cannot be set: a content script has no way to reach a file on disk.
+  and radios are clicked, not filled, and a click toggles, so read `checked` first.
+- **Attach a document with `fill` and `files`.** A file upload is `kind: "file"`, listed even when
+  the page hides the input inside a drop zone, with `accept` and `multiple`. `fill` with `files`
+  (absolute paths) attaches them as the file picker would; this server reads them, so a content
+  script never touches the disk. At most 10 MB in all, and nothing under `~/Library` except iCloud
+  Drive. A file the field does not accept is refused before anything is attached.
 - **A timeout from an action means nothing was listening** — the extension off, not allowed on that
   site, or the page closed. It never means the page refused. Commands are at-most-once: one that is
   handed out and lost is not retried, because a click that MIGHT have landed must not be repeated.

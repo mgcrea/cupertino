@@ -796,6 +796,189 @@ describe("fill", () => {
 });
 
 /**
+ * File fields, as a drop zone builds them: the input hidden (`display: none`,
+ * so no box), the zone around it visible, the label reached by
+ * `aria-labelledby`. This is the INPI Guichet unique's attachment step, and
+ * react-dropzone's markup generally.
+ */
+const NO_BOX = () => ({ width: 0, height: 0, top: 0, left: 0, bottom: 0, right: 0 });
+
+const pdf = (name: string, text = "%PDF-1.7") => ({
+  name,
+  type: "application/pdf",
+  lastModified: 1_700_000_000_000,
+  data: Buffer.from(text).toString("base64"),
+});
+
+describe("file fields", () => {
+  class FakeEvent {
+    readonly type: string;
+    constructor(type: string) {
+      this.type = type;
+    }
+  }
+  class FakeDataTransfer {
+    readonly files: File[] = [];
+    readonly items = { add: (f: File) => void this.files.push(f) };
+  }
+
+  /** A hidden file input inside a visible zone, and what it saw. */
+  const dropZone = (attrs: Attrs = {}, extra: Record<string, unknown> = {}) => {
+    const events: string[] = [];
+    const zone = el(
+      "div",
+      { role: "presentation" },
+      {
+        innerText: "Faites glisser votre document ou parcourez",
+        parentElement: { tagName: "BODY" },
+        scrollIntoView: () => {},
+      },
+    );
+    const input: Record<string, unknown> = {
+      ...el("input", { type: "file", accept: "application/pdf", ...attrs }),
+      getBoundingClientRect: NO_BOX,
+      parentElement: zone,
+      files: [],
+      multiple: true,
+      dispatchEvent: (e: FakeEvent) => void events.push(e.type),
+      ...extra,
+    };
+    return { input, zone, events };
+  };
+
+  const page = (elements: unknown[], labels: Record<string, string> = {}) => {
+    const window: Record<string, unknown> = { innerHeight: 800, innerWidth: 1200 };
+    const context = createContext({
+      crypto: webcrypto,
+      window,
+      Event: FakeEvent,
+      DataTransfer: FakeDataTransfer,
+      File,
+      atob,
+      document: {
+        querySelectorAll: () => elements,
+        getElementById: (id: string) => (id in labels ? { innerText: labels[id] } : null),
+      },
+      getComputedStyle: () => ({ visibility: "visible", display: "block", opacity: "1" }),
+    });
+    runInContext(SOURCE, context);
+    const run = window.cupertinoRunCommand as (c: unknown) => {
+      ok: boolean;
+      data: Record<string, unknown> & { elements: Record<string, unknown>[] };
+      error?: string;
+    };
+    const listed = run({ action: "elements", limit: 50 });
+    expect(listed.ok, listed.error).toBe(true);
+    return { run, elements: listed.data.elements };
+  };
+
+  it("lists the hidden input of a visible drop zone, by its label", () => {
+    const { input } = dropZone({ "aria-labelledby": "pj-bilan" });
+    const { elements } = page([input], { "pj-bilan": "Comptes annuels" });
+
+    expect(elements).toHaveLength(1);
+    expect(elements[0]).toMatchObject({
+      kind: "file",
+      label: "Comptes annuels",
+      accept: "application/pdf",
+      multiple: true,
+      inView: true,
+      value: null,
+    });
+  });
+
+  it("names an unlabelled input by its zone's text", () => {
+    const { input } = dropZone();
+    const { elements } = page([input]);
+    expect(elements[0]!.label).toBe("Faites glisser votre document ou parcourez");
+  });
+
+  it("does not list a file input nothing visible holds", () => {
+    const { input, zone } = dropZone();
+    zone.getBoundingClientRect = NO_BOX;
+    expect(page([input]).elements).toEqual([]);
+  });
+
+  it("attaches the files and fires the events the picker fires", () => {
+    const { input, events } = dropZone({ "aria-labelledby": "pj" });
+    const { run, elements } = page([input], { pj: "Liasse fiscale" });
+    const out = run({
+      action: "fill",
+      elementId: elements[0]!.id,
+      files: [pdf("liasse-2019.pdf", "hello")],
+    });
+
+    expect(out.ok, out.error).toBe(true);
+    expect(out.data).toMatchObject({ label: "Liasse fiscale", attached: ["liasse-2019.pdf"] });
+    const files = input.files as File[];
+    expect(files.map((f) => [f.name, f.type, f.size])).toEqual([
+      ["liasse-2019.pdf", "application/pdf", 5],
+    ]);
+    expect(events).toEqual(["input", "change"]);
+  });
+
+  it("refuses a file the field does not accept, and attaches nothing", () => {
+    const { input, events } = dropZone();
+    const { run, elements } = page([input]);
+    const out = run({
+      action: "fill",
+      elementId: elements[0]!.id,
+      files: [{ ...pdf("photo.jpg"), type: "image/jpeg" }],
+    });
+
+    expect(out.ok).toBe(false);
+    expect(out.error).toContain("application/pdf");
+    expect(out.error).toContain('"photo.jpg"');
+    expect(input.files).toEqual([]);
+    expect(events).toEqual([]);
+  });
+
+  it.each([
+    [".pdf", { name: "a.PDF", type: "" }, true],
+    ["image/*", { name: "a.png", type: "image/png" }, true],
+    ["image/*", { name: "a.pdf", type: "application/pdf" }, false],
+    [".png, .jpg", { name: "a.jpg", type: "image/jpeg" }, true],
+  ])("reads accept=%j as the picker does for %j", (accept, file, taken) => {
+    const { input } = dropZone({ accept });
+    const { run, elements } = page([input]);
+    const out = run({
+      action: "fill",
+      elementId: elements[0]!.id,
+      files: [{ ...pdf(file.name), type: file.type }],
+    });
+    expect(out.ok, out.error).toBe(taken);
+  });
+
+  it("refuses a second file in a single-file field", () => {
+    const { input } = dropZone({}, { multiple: false });
+    const { run, elements } = page([input]);
+    const out = run({
+      action: "fill",
+      elementId: elements[0]!.id,
+      files: [pdf("a.pdf"), pdf("b.pdf")],
+    });
+    expect(out.ok).toBe(false);
+    expect(out.error).toContain("takes one file");
+  });
+
+  it("sends text for a file field back to `files`", () => {
+    const { input } = dropZone();
+    const { run, elements } = page([input]);
+    const out = run({ action: "fill", elementId: elements[0]!.id, text: "/Users/x/a.pdf" });
+    expect(out.ok).toBe(false);
+    expect(out.error).toContain("`files`");
+  });
+
+  it("refuses files for anything that is not a file field", () => {
+    const field = { ...el("input", { name: "q" }), scrollIntoView: () => {}, focus: () => {} };
+    const { run, elements } = page([field]);
+    const out = run({ action: "fill", elementId: elements[0]!.id, files: [pdf("a.pdf")] });
+    expect(out.ok).toBe(false);
+    expect(out.error).toContain('kind "file"');
+  });
+});
+
+/**
  * Two tabs on the same URL, which is the case that clicked the wrong button.
  *
  * Every content script numbered its elements from 1 and a command found its

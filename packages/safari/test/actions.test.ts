@@ -231,6 +231,64 @@ describe("page-addressed commands", () => {
     expect(ext.seen[0]).toMatchObject({ action: "fill", page: "0badc0de" });
   });
 
+  it("carries a file field's files as bytes, read by the server", async () => {
+    const dirs = paths();
+    const doc = join(root, "liasse 2019.pdf");
+    writeFileSync(doc, "%PDF-1.7 test");
+    const ext = fakeExtension(dirs, (cmd) => ({
+      ok: true,
+      data: { filled: cmd.elementId, attached: ["liasse 2019.pdf"] },
+    }));
+    running = ext;
+    const c = await connect(dirs.pages);
+    const out = await call(c, "apple_safari_fill", {
+      url: "https://x.example/",
+      elementId: "0badc0de-e3",
+      files: [doc],
+    });
+
+    expect(out.isError, out.text).toBe(false);
+    const sent = ext.seen[0] as { files: { name: string; type: string; data: string }[] };
+    expect(sent).toMatchObject({ action: "fill", page: "0badc0de" });
+    expect(sent).not.toHaveProperty("text");
+    expect(sent.files).toHaveLength(1);
+    expect(sent.files[0]).toMatchObject({ name: "liasse 2019.pdf", type: "application/pdf" });
+    expect(Buffer.from(sent.files[0]!.data, "base64").toString()).toBe("%PDF-1.7 test");
+  });
+
+  it.each([
+    ["neither", {}],
+    ["both", { text: "x", files: ["/tmp/a.pdf"] }],
+  ])("asks for text or files, given %s, and sends nothing", async (_, args) => {
+    const dirs = paths();
+    const ext = fakeExtension(dirs, () => ({ ok: true }));
+    running = ext;
+    const c = await connect(dirs.pages);
+    const out = await call(c, "apple_safari_fill", {
+      url: "https://x.example/",
+      elementId: "0badc0de-e3",
+      ...args,
+    });
+    expect(out.isError).toBe(true);
+    expect(out.text).toContain("one of the two");
+    expect(ext.seen).toEqual([]);
+  });
+
+  it("sends no command when a file cannot be read", async () => {
+    const dirs = paths();
+    const ext = fakeExtension(dirs, () => ({ ok: true }));
+    running = ext;
+    const c = await connect(dirs.pages);
+    const out = await call(c, "apple_safari_fill", {
+      url: "https://x.example/",
+      elementId: "0badc0de-e3",
+      files: [join(root, "missing.pdf")],
+    });
+    expect(out.isError).toBe(true);
+    expect(out.text).toContain("missing.pdf");
+    expect(ext.seen).toEqual([]);
+  });
+
   it("names no page on a command that has no element", async () => {
     const dirs = paths();
     const ext = fakeExtension(dirs, () => ({ ok: true, data: {} }));

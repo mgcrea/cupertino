@@ -70,6 +70,7 @@ import {
   encodeOpenedTabRef,
 } from "./ref.js";
 import { openStore, type HistoryRow, type RangeQuery, type SafariStore } from "./store.js";
+import { readUploads } from "./uploads.js";
 
 /**
  * The lane orchestrator.
@@ -913,6 +914,8 @@ export class AppleSafariClient {
       url?: string | undefined;
       elementId?: string | undefined;
       text?: string | undefined;
+      /** `fill` on a file field: absolute paths, read here and sent with the command. */
+      files?: string[] | undefined;
       direction?: "up" | "down" | undefined;
       /** `key`: which key, and whether Shift is held. */
       key?: string | undefined;
@@ -946,6 +949,10 @@ export class AppleSafariClient {
         );
       }
     }
+    // Read before anything is written: a missing or refused file is the
+    // caller's to fix, and no page should see a command that carries none.
+    const { files: paths, ...rest } = input;
+    const files = paths === undefined ? undefined : readUploads(paths, { home: this.#home });
     const sentAt = Date.now();
     try {
       return await runCommand(
@@ -955,7 +962,7 @@ export class AppleSafariClient {
         },
         // `includeCodes` is attached HERE rather than by the caller, so there is
         // one place the setting can enter the channel and no tool can pass it.
-        { ...input, page, includeCodes: this.#config.allowCodes },
+        { ...rest, ...(files ? { files } : {}), page, includeCodes: this.#config.allowCodes },
       );
     } catch (error) {
       throw this.#explainSilence(error, input.url, sentAt);

@@ -61,6 +61,12 @@ just as a navigation does.
 
 \`fill\` does not submit. Click the submit button separately.
 
+A drop zone ("drag your document here") is a file input the page hides:
+\`page_elements\` with \`kind: "file"\` lists it, with what it \`accept\`s, and
+\`fill\` with \`files\` (absolute paths) attaches them as the file picker would.
+The page usually uploads at once; list it again to see the document taken
+rather than telling the user to drag it themselves.
+
 A page that checks a field when it loses focus, or an autocomplete that wants a
 key, gets one from \`apple_safari_key\`: Tab moves to the next field (the key's
 default this lane performs itself), Escape and the arrows reach the page's own
