@@ -5,10 +5,25 @@ import { dirname, join } from "node:path";
 
 import type { OsascriptRunner } from "@mgcrea/mcp-apple-core";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { POLL_INTERVAL_MS, pollDelay, runCommand } from "../src/client/actions.js";
+import { PageCommandTimeoutError, PreconditionError } from "../src/client/errors.js";
 import { loadConfig, type Config } from "../src/config.js";
 import { createServer } from "../src/server.js";
+
+/**
+ * Lets one test fix the next command id, so it can occupy that id's final
+ * name in advance. Every other call gets a real random UUID.
+ */
+const pinnedId = vi.hoisted(() => ({ value: undefined as string | undefined }));
+vi.mock("node:crypto", async (importOriginal) => {
+  const real = await importOriginal<typeof import("node:crypto")>();
+  return {
+    ...real,
+    randomUUID: () => (pinnedId.value as ReturnType<typeof real.randomUUID>) ?? real.randomUUID(),
+  };
+});
 
 /**
  * The action lane, stood up against a FAKE EXTENSION.
@@ -634,6 +649,162 @@ describe("apple_safari_page_elements", () => {
 
     const r = await call(c, "apple_safari_page_elements", { url: "https://x.example/" });
     expect(r.json()).not.toHaveProperty("idNote");
+  });
+});
+
+const clock = (onSleep: (elapsed: number) => void = () => {}) => {
+  let t = 1_000_000;
+  const start = t;
+  const sleeps: number[] = [];
+  return {
+    sleeps,
+    elapsed: () => t - start,
+    now: () => t,
+    sleep: async (ms: number) => {
+      sleeps.push(ms);
+      t += ms;
+      onSleep(t - start);
+    },
+  };
+};
+
+const answer = (results: string, commands: string) => {
+  const [name] = readdirSync(commands).filter((f) => f.endsWith(".json"));
+  const id = String(name).replace(/\.json$/, "");
+  rmSync(join(commands, String(name)));
+  mkdirSync(results, { recursive: true });
+  writeFileSync(
+    join(results, `${id}.json`),
+    JSON.stringify({ id, completedAt: new Date().toISOString(), ok: true, data: { id } }),
+  );
+};
+
+/**
+ * `runCommand` on its own, with a fake clock: the wait's shape is the point
+ * here, and a real clock would make every one of these slow or flaky.
+ */
+describe("runCommand's wait", () => {
+  it("publishes the command whole, under its final name, with nothing staged left over", async () => {
+    const dirs = paths();
+    let seenAtFirstPoll: string[] = [];
+    const c = clock(() => {
+      if (seenAtFirstPoll.length > 0) return;
+      seenAtFirstPoll = readdirSync(dirs.commands);
+      answer(dirs.results, dirs.commands);
+    });
+
+    const r = await runCommand(
+      { pagesDirectory: dirs.pages, timeoutMs: 5_000, now: c.now, sleep: c.sleep },
+      { action: "scroll", url: "https://x.example/" },
+    );
+
+    // Exactly one entry, the `.json` the handler reads, complete enough to
+    // parse: no staging file beside it for a reader to trip over.
+    expect(seenAtFirstPoll).toHaveLength(1);
+    expect(seenAtFirstPoll[0]).toMatch(/^[0-9a-f-]{36}\.json$/);
+    expect(r.ok).toBe(true);
+    expect(readdirSync(dirs.commands)).toEqual([]);
+  });
+
+  it("leaves no staging file when the command cannot be published", async () => {
+    const dirs = paths();
+    // A non-empty directory squatting on the final name makes the rename fail
+    // AFTER the staging file is written: the one place a leftover could come from.
+    const id = "00000000-0000-4000-8000-000000000000";
+    mkdirSync(join(dirs.commands, `${id}.json`, "occupied"), { recursive: true });
+    pinnedId.value = id;
+    const c = clock();
+    try {
+      await expect(
+        runCommand(
+          { pagesDirectory: dirs.pages, timeoutMs: 1_000, now: c.now, sleep: c.sleep },
+          { action: "scroll" },
+        ),
+      ).rejects.toBeInstanceOf(PreconditionError);
+    } finally {
+      pinnedId.value = undefined;
+    }
+
+    expect(readdirSync(dirs.commands)).toEqual([`${id}.json`]);
+    expect(c.sleeps).toEqual([]);
+  });
+
+  it("looks fast at first, then backs off to the steady interval", async () => {
+    const dirs = paths();
+    const c = clock();
+    await expect(
+      runCommand(
+        { pagesDirectory: dirs.pages, timeoutMs: 2_000, now: c.now, sleep: c.sleep },
+        { action: "scroll" },
+      ),
+    ).rejects.toBeInstanceOf(PageCommandTimeoutError);
+
+    expect(c.sleeps.slice(0, 4)).toEqual([20, 40, 80, POLL_INTERVAL_MS]);
+    expect(Math.max(...c.sleeps)).toBe(POLL_INTERVAL_MS);
+    // Never shorter once it has settled, except the last one clipped to the deadline.
+    const settled = c.sleeps.slice(3, -1);
+    expect(settled.every((ms) => ms === POLL_INTERVAL_MS)).toBe(true);
+  });
+
+  it("collects an answer from a visible tab well inside one steady interval", async () => {
+    const dirs = paths();
+    let polls = 0;
+    const c = clock(() => {
+      polls += 1;
+      if (polls === 2) answer(dirs.results, dirs.commands);
+    });
+
+    const r = await runCommand(
+      { pagesDirectory: dirs.pages, timeoutMs: 5_000, now: c.now, sleep: c.sleep },
+      { action: "scroll" },
+    );
+
+    expect(r.ok).toBe(true);
+    expect(c.elapsed()).toBe(60);
+    expect(c.elapsed()).toBeLessThan(POLL_INTERVAL_MS);
+  });
+
+  it("does not sleep past the deadline, and takes the command back", async () => {
+    const dirs = paths();
+    const c = clock();
+    await expect(
+      runCommand(
+        { pagesDirectory: dirs.pages, timeoutMs: 1_000, now: c.now, sleep: c.sleep },
+        { action: "scroll" },
+      ),
+    ).rejects.toBeInstanceOf(PageCommandTimeoutError);
+
+    expect(c.elapsed()).toBe(1_000);
+    expect(c.sleeps.at(-1)).toBeLessThan(POLL_INTERVAL_MS);
+    expect(readdirSync(dirs.commands)).toEqual([]);
+  });
+
+  it("still collects an answer that lands during the last, clipped sleep", async () => {
+    const dirs = paths();
+    const c = clock((elapsed) => {
+      if (elapsed === 100) answer(dirs.results, dirs.commands);
+    });
+
+    // 20 + 40 + 40 (clipped from 80) reaches the 100 ms deadline exactly.
+    const r = await runCommand(
+      { pagesDirectory: dirs.pages, timeoutMs: 100, now: c.now, sleep: c.sleep },
+      { action: "scroll" },
+    );
+
+    expect(c.sleeps).toEqual([20, 40, 40]);
+    expect(r.ok).toBe(true);
+  });
+
+  it("schedules 20, 40, 80, then the steady interval forever", () => {
+    expect([0, 1, 2, 3, 4, 50, 10_000].map(pollDelay)).toEqual([
+      20,
+      40,
+      80,
+      POLL_INTERVAL_MS,
+      POLL_INTERVAL_MS,
+      POLL_INTERVAL_MS,
+      POLL_INTERVAL_MS,
+    ]);
   });
 });
 

@@ -63,25 +63,83 @@
   const SETTLE_DEADLINE_MS = 10000;
 
   /**
-   * The text of the last capture that left this page.
+   * The native store's per-capture caps, in UTF-8 bytes. Same numbers as
+   * `maxTextBytes` and `maxHTMLBytes` in SafariWebExtensionHandler.swift.
+   *
+   * The handler clamps too, but only after the whole string has crossed two
+   * IPC hops (page → worker → native) and been serialized at each. A page with
+   * megabytes of markup paid for all of it on every quiet moment, only for the
+   * handler to keep the first MiB. Cutting here, to the same byte budget, keeps
+   * what is stored identical and the round trip bounded. The flags say it was
+   * cut, so the handler records truncation it can no longer see for itself.
+   */
+  const MAX_TEXT_BYTES = 256 * 1024;
+  const MAX_HTML_BYTES = 1024 * 1024;
+
+  /** One scratch buffer per cap, reused: a capture can run every half second. */
+  const scratch = new Map();
+
+  /**
+   * `value` cut to at most `limit` UTF-8 bytes without splitting a character,
+   * as the handler's `clamp` does.
+   *
+   * `encodeInto` stops at the last whole character that fits, and `read` is how
+   * many UTF-16 units that was, so the slice never ends inside a surrogate
+   * pair. Without `TextEncoder` the value goes as it is, and the handler's own
+   * clamp still bounds what is stored.
+   */
+  function clampUtf8(value, limit) {
+    // No UTF-16 unit takes more than three bytes, so a short string cannot be
+    // over and needs no encoding at all. Most pages' text takes this path.
+    if (value.length * 3 <= limit) return { value, truncated: false };
+    if (typeof TextEncoder !== "function") return { value, truncated: false };
+    let buffer = scratch.get(limit);
+    if (!buffer) {
+      buffer = new Uint8Array(limit);
+      scratch.set(limit, buffer);
+    }
+    const { read } = new TextEncoder().encodeInto(value, buffer);
+    return read >= value.length
+      ? { value, truncated: false }
+      : { value: value.slice(0, read), truncated: true };
+  }
+
+  /**
+   * The text the store has confirmed for this page, or null.
    *
    * A settle capture identical to the stored one is a native round trip that
    * overwrites an entry with itself, and most pages settle without having
    * changed. Compared on the text rather than a cheaper fingerprint because the
    * text is being computed anyway to send.
+   *
+   * Set only from the handler's `{ stored: true }`. `sendMessage` is
+   * asynchronous: it does not throw when the worker is asleep or the native
+   * write fails, it answers `undefined` or `{ stored: false }` later, or never.
+   * Recording the text as sent when the message left suppressed every retry of
+   * a capture that was never stored, so the store kept the pre-render shell
+   * for as long as the page did not change.
    */
   let sent = null;
+  // Sends are numbered so an answer applies only if no later send has been
+  // answered first, and a route change can disown the previous route's.
+  let sendSeq = 0;
+  let answeredSeq = 0;
 
   function capture() {
     try {
       const text = readableText();
-      if (text === sent) return;
-      browser.runtime.sendMessage({
+      if (text === sent && answeredSeq === sendSeq) return;
+      const body = clampUtf8(text, MAX_TEXT_BYTES);
+      const html = clampUtf8(document.documentElement?.outerHTML || "", MAX_HTML_BYTES);
+      const mine = ++sendSeq;
+      const reply = browser.runtime.sendMessage({
         kind: "capture",
         url: location.href,
         title: document.title || "",
-        text,
-        html: document.documentElement?.outerHTML || "",
+        text: body.value,
+        html: html.value,
+        textTruncated: body.truncated,
+        htmlTruncated: html.truncated,
         // Which build wrote this. An update leaves already-open tabs running
         // the PREVIOUS content script — orphaned, unable to reach the
         // background worker at all — so a capture stamped with an older
@@ -89,9 +147,12 @@
         // separates "reload the tab" from "the extension is not allowed here".
         extensionVersion: version(),
       });
-      // Only after the send: a throw here means nothing was stored, and
-      // recording it as sent would suppress the retry that follows.
-      sent = text;
+      const settle = (answer) => {
+        if (mine <= answeredSeq) return;
+        answeredSeq = mine;
+        sent = answer?.stored === true ? text : null;
+      };
+      Promise.resolve(reply).then(settle, () => settle(undefined));
     } catch {
       // The background worker may be asleep or the page may be closing. A lost
       // capture is a stale entry, never a broken page — never throw into a site
@@ -125,6 +186,7 @@
     const done = () => {
       stopSettling();
       capture();
+      scratch.clear();
     };
     const restart = () => {
       clearTimeout(quietTimer);
@@ -161,8 +223,10 @@
     if (location.href === last) return;
     last = location.href;
     // A new URL is a new entry in the store, so the previous route's text says
-    // nothing about whether this one is worth sending.
+    // nothing about whether this one is worth sending, and an answer still on
+    // its way is about the previous URL's entry.
     sent = null;
+    answeredSeq = sendSeq;
     captureWhenSettled();
   };
   addEventListener("popstate", onRouteChange);
@@ -171,7 +235,10 @@
     push.apply(this, args);
     onRouteChange();
   };
-  addEventListener("pagehide", stopSettling);
+  addEventListener("pagehide", () => {
+    stopSettling();
+    scratch.clear();
+  });
 })();
 
 // ── Commands ────────────────────────────────────────────────────────────────
@@ -212,6 +279,14 @@
 
   const VISIBLE_MS = 1000;
   const HIDDEN_MS = 10000;
+  // For a short while after a command ran, poll faster than the interval. A
+  // command is usually one step of a sequence, and the next step is queued only
+  // once the server has collected this one's result, a few hundred milliseconds
+  // after the poll that carried it already came back empty. Bounded by time,
+  // not by count: at most FAST_WINDOW_MS / FAST_MS extra polls after the last
+  // command, then the idle cadence as before.
+  const FAST_MS = 200;
+  const FAST_WINDOW_MS = 2000;
   // How long one message to the background may take before it counts as lost.
   // Safari can drop a content script's message when the worker is terminated
   // or still starting, and the promise then never settles: measured
@@ -226,6 +301,15 @@
   // still fire after the page comes back from the back/forward cache, so a
   // restart checks this rather than start a second loop beside it.
   let alive = false;
+  // Single flight: a poll on its way out. A wake while one is in flight does
+  // nothing, because that poll reschedules from the state it finds on return.
+  let inFlight = false;
+  // The pending reschedule and the delay it was set with, so a wake can cancel
+  // the hidden tab's ten-second wait rather than race it.
+  let nextPoll = null;
+  let timerDelay = null;
+  // When the last poll that carried commands came back, for the fast window.
+  let lastWorkAt = null;
   // For the toolbar popover: is this page getting through? A poll counts only
   // when the handler's reply came back. The background answers `undefined`
   // when its native call failed, and a lost message rejects after `WAIT_MS`;
@@ -253,12 +337,33 @@
     ]).finally(() => clearTimeout(timer));
   }
 
+  /** How long to wait before the next poll, given what the last one found. */
+  function nextDelay(gotWork) {
+    if (gotWork) return 0;
+    if (lastWorkAt !== null && Date.now() - lastWorkAt < FAST_WINDOW_MS) return FAST_MS;
+    return document.hidden ? HIDDEN_MS : VISIBLE_MS;
+  }
+
+  function schedule(delay) {
+    clearTimeout(nextPoll);
+    timerDelay = delay;
+    nextPoll = setTimeout(pump, delay);
+  }
+
   async function pump() {
     if (stopped) {
       alive = false;
       return;
     }
+    // A timer or wake that lands while a poll is out would start a second loop
+    // beside it. The poll in flight reschedules when it returns.
+    if (inFlight) return;
+    inFlight = true;
     alive = true;
+    // Whichever call got here first, the other pending start is now redundant.
+    clearTimeout(nextPoll);
+    nextPoll = null;
+    timerDelay = null;
     if (startedAt === null) startedAt = Date.now();
     // Whether this poll handed us work. A command is usually one step of a
     // sequence (click, then read), so the next one is probably already queued.
@@ -311,22 +416,49 @@
           // says nothing answered. The next command still runs.
         }
       }
+      // From the last result filed, which is when the server can queue the
+      // next step, not from when the poll came back.
+      if (gotWork) lastWorkAt = Date.now();
     } catch {
       // The background worker may be asleep, restarting, or gone. A failed poll
       // is a poll that did not happen, never a broken page.
       failedPolls += 1;
     }
+    inFlight = false;
+    // Left while the poll was out: pagehide's timer must not be replaced by a
+    // live one, or a page in the back/forward cache would keep a loop going.
+    if (stopped) {
+      alive = false;
+      return;
+    }
     // After a poll that carried work, poll again at once instead of waiting out
     // the interval: a multi-step flow would otherwise pay a full second (ten
     // when hidden) between every step. It cannot spin, because the next poll
     // is a real round trip that returns nothing as soon as the queue is empty,
-    // and an empty answer goes back to the interval.
-    setTimeout(pump, gotWork ? 0 : document.hidden ? HIDDEN_MS : VISIBLE_MS);
+    // and an empty answer goes to the short fast window, then the interval.
+    schedule(nextDelay(gotWork));
   }
 
   // The seam a push would use: a wake can call this to collapse the latency to
-  // the next poll without changing anything else here.
+  // the next poll without changing anything else here. Single-flight, so a
+  // wake during a poll is absorbed by it.
   window.cupertinoPumpNow = pump;
+
+  // A hidden tab polls every ten seconds. When it comes to the front, the
+  // person (or an agent that just activated it) is about to use it, and a
+  // command queued meanwhile would otherwise wait out the rest of that wait.
+  // Only the hidden wait is cut short: a visible cadence is a second at most
+  // already, and a poll in flight reschedules from the visible state itself.
+  function onVisibilityChange() {
+    if (document.hidden || stopped || inFlight) return;
+    if (timerDelay !== null && timerDelay <= VISIBLE_MS) return;
+    pump();
+  }
+  try {
+    document.addEventListener("visibilitychange", onVisibilityChange);
+  } catch {
+    // No document events to listen to: the interval still runs.
+  }
 
   // ── The toolbar popover ────────────────────────────────────────────────────
   //

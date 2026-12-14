@@ -41,7 +41,22 @@ const resource = (name: string) =>
 const ACTIONS = resource("actions.js");
 const SOURCE = resource("content.js");
 
-type Capture = { kind: string; url: string; title: string; text: string; html: string };
+type Capture = {
+  kind: string;
+  url: string;
+  title: string;
+  text: string;
+  html: string;
+  textTruncated?: boolean;
+  htmlTruncated?: boolean;
+};
+
+/** Enough microtask turns for a capture's answer to land. */
+const flush = async () => {
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+};
+
+const bytes = (s: string) => Buffer.byteLength(s, "utf8");
 
 /**
  * Evaluate content.js against a stub page.
@@ -49,7 +64,14 @@ type Capture = { kind: string; url: string; title: string; text: string; html: s
  * The stub is only as rich as the script actually is: `readableText` reads the
  * body's `innerText`, so a body that carries the text is enough.
  */
-const boot = (initial: { title: string; text: string }) => {
+const boot = (
+  initial: { title: string; text: string },
+  opts: {
+    /** How the background answers a capture; by default, stored. */
+    store?: (message: Capture) => Promise<unknown>;
+    html?: () => string;
+  } = {},
+) => {
   const page = { title: initial.title, text: initial.text, href: "https://x.com/i/article/1" };
   const captures: Capture[] = [];
   const polls: Record<string, unknown>[] = [];
@@ -91,11 +113,15 @@ const boot = (initial: { title: string; text: string }) => {
 
   const context = createContext({
     crypto: webcrypto,
+    TextEncoder,
     browser: {
       runtime: {
         getManifest: () => ({ version: "1.19.0" }),
         sendMessage: (message: Capture) => {
-          if (message.kind === "capture") captures.push(message);
+          if (message.kind === "capture") {
+            captures.push(message);
+            return opts.store ? opts.store(message) : Promise.resolve({ stored: true });
+          }
           if (message.kind === "poll") polls.push(message);
           return Promise.resolve({ commands: [] });
         },
@@ -108,6 +134,7 @@ const boot = (initial: { title: string; text: string }) => {
       body,
       documentElement: {
         get outerHTML() {
+          if (opts.html) return opts.html();
           return `<html><title>${page.title}</title><body>${page.text}</body></html>`;
         },
       },
@@ -237,8 +264,9 @@ describe("capture timing", () => {
   });
 
   /** A settle capture identical to the stored one is a round trip for nothing. */
-  it("does not resend a page that never changed", () => {
+  it("does not resend a page that never changed", async () => {
     const page = boot({ title: "Hacker News", text: "Top stories" });
+    await flush();
     page.advance(30_000);
     expect(page.captures).toHaveLength(1);
   });
@@ -273,5 +301,146 @@ describe("the poll", () => {
       url: "https://x.com/i/article/1",
       page: token,
     });
+  });
+});
+
+/**
+ * Dedup trusts the store, not the send. `sendMessage` is asynchronous and does
+ * not throw when the worker is asleep or the native write fails: it answers
+ * `undefined` or `{ stored: false }` later. Counting the text as sent when the
+ * message left meant a capture that was never stored was never retried either.
+ */
+describe("capture dedup", () => {
+  const deferred = () => {
+    const answers: Array<(value: unknown) => void> = [];
+    return {
+      store: () => new Promise((resolve) => answers.push(resolve)),
+      /** Answer the capture sent `index`-th (0-based). */
+      answer: async (index: number, value: unknown) => {
+        answers[index]?.(value);
+        await flush();
+      },
+    };
+  };
+
+  for (const [label, answer] of [
+    ["answers stored: false", () => Promise.resolve({ stored: false })],
+    ["answers nothing", () => Promise.resolve(undefined)],
+    ["rejects", () => Promise.reject(new Error("worker gone"))],
+  ] as const) {
+    it(`sends an unchanged page again when the store ${label}`, async () => {
+      const page = boot({ title: "Hacker News", text: "Top stories" }, { store: answer });
+      await flush();
+      page.advance(600);
+      await flush();
+      expect(page.captures.length).toBeGreaterThan(1);
+      expect(page.captures.every((c) => c.text === "Top stories")).toBe(true);
+    });
+  }
+
+  it("stops resending once a retry is stored", async () => {
+    let stored = false;
+    const page = boot(
+      { title: "Hacker News", text: "Top stories" },
+      { store: () => Promise.resolve({ stored }) },
+    );
+    await flush();
+    stored = true;
+    page.advance(600);
+    await flush();
+    const after = page.captures.length;
+    expect(after).toBe(2);
+    page.advance(30_000);
+    await flush();
+    expect(page.captures).toHaveLength(after);
+  });
+
+  it("ignores an answer about the route the page has left", async () => {
+    const store = deferred();
+    const page = boot({ title: "App", text: "Loading…" }, { store: store.store });
+    page.navigate("https://x.com/next");
+    // The previous route's capture is stored only now, after the move.
+    await store.answer(0, { stored: true });
+    page.advance(600);
+    await flush();
+    const next = page.captures.filter((c) => c.url === "https://x.com/next");
+    expect(next.length).toBeGreaterThan(0);
+    expect(next[0]!.text).toBe("Loading…");
+  });
+
+  it("lets the newest answer win when answers arrive out of order", async () => {
+    const store = deferred();
+    const page = boot({ title: "App", text: "first" }, { store: store.store });
+    page.render({ text: "second" });
+    page.advance(600);
+    expect(page.captures.map((c) => c.text)).toEqual(["first", "second"]);
+
+    await store.answer(1, { stored: true });
+    await store.answer(0, { stored: true });
+    // "second" is what the store holds; the late answer for "first" must not
+    // make the page think otherwise and resend it.
+    page.render({ text: "second" });
+    page.advance(600);
+    await flush();
+    expect(page.captures).toHaveLength(2);
+  });
+});
+
+/**
+ * The handler keeps 256 KiB of text and 1 MiB of markup, by UTF-8 byte. Both
+ * used to cross two IPC hops whole and be cut only on arrival; now they are
+ * cut to the same budget before sending, and say so.
+ */
+describe("capture size caps", () => {
+  const TEXT_CAP = 256 * 1024;
+  const HTML_CAP = 1024 * 1024;
+
+  it("sends a page under the caps untouched, flagged as whole", () => {
+    const page = boot({ title: "Small", text: "é".repeat(1000) });
+    const [first] = page.captures;
+    expect(first!.text).toBe("é".repeat(1000));
+    expect(first!.textTruncated).toBe(false);
+    expect(first!.htmlTruncated).toBe(false);
+  });
+
+  it("cuts text at the byte cap, not the character count", () => {
+    // Two bytes each: 140 000 characters is 280 000 bytes, over the cap
+    // though far under it by length.
+    const page = boot({ title: "Accents", text: "é".repeat(140_000) });
+    const [first] = page.captures;
+    expect(first!.textTruncated).toBe(true);
+    expect(bytes(first!.text)).toBe(TEXT_CAP);
+    expect(first!.text).toBe("é".repeat(TEXT_CAP / 2));
+  });
+
+  it("never splits a surrogate pair or a multibyte character", () => {
+    // One ASCII byte then four-byte emoji: the cap falls inside an emoji.
+    const text = `a${"😀".repeat(70_000)}`;
+    const page = boot({ title: "Emoji", text });
+    const [first] = page.captures;
+    expect(first!.textTruncated).toBe(true);
+    expect(bytes(first!.text)).toBeLessThanOrEqual(TEXT_CAP);
+    expect(bytes(first!.text)).toBeGreaterThan(TEXT_CAP - 4);
+    expect(first!.text).toBe(`a${"😀".repeat((TEXT_CAP - 1 - 3) / 4)}`);
+    expect(Buffer.from(first!.text, "utf8").toString("utf8")).toBe(first!.text);
+  });
+
+  it("cuts markup at its own, larger cap", () => {
+    const html = `<html><body>${"€".repeat(400_000)}</body></html>`;
+    const page = boot({ title: "Big", text: "short" }, { html: () => html });
+    const [first] = page.captures;
+    expect(first!.text).toBe("short");
+    expect(first!.textTruncated).toBe(false);
+    expect(first!.htmlTruncated).toBe(true);
+    expect(bytes(first!.html)).toBeLessThanOrEqual(HTML_CAP);
+    expect(bytes(first!.html)).toBeGreaterThan(HTML_CAP - 3);
+    expect(html.startsWith(first!.html)).toBe(true);
+  });
+
+  it("keeps markup exactly at the cap whole", () => {
+    const html = "x".repeat(HTML_CAP);
+    const page = boot({ title: "Edge", text: "t" }, { html: () => html });
+    expect(page.captures[0]!.html).toHaveLength(HTML_CAP);
+    expect(page.captures[0]!.htmlTruncated).toBe(false);
   });
 });

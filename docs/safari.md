@@ -489,7 +489,7 @@ Two changes, because each covers the other's gap:
 - **`read_page` asks the tab first.** A `read` command over the channel `page_elements` already
   uses returns the text as it is now, clipped in the page to the caller's `maxChars`. It waits
   `APPLE_SAFARI_LIVE_READ_TIMEOUT_MS` (2.5 s): a visible tab polls every second, so it answers; a
-  hidden one polls every ten and deliberately falls through to the capture rather than making every
+  hidden one polls every ten seconds while idle and can fall through to the capture instead of making every
   background read slow. The fallback says so in `source: "capture"` and `liveRead`, including "reload
   the tab" when it is running a content script from before `read` existed. Unlike the rejected
   poll-folded check above, this extracts only when someone asks.
@@ -972,8 +972,13 @@ element**, which is the whole property: ids are handed out per enumeration and d
 1 in every content script, and the handler gave a command to the first tab that polled with a
 matching URL. So `page_elements` answered by tab A, then `click e12`, could be claimed by tab B —
 which had its own `e12`. The wrong button was clicked, irreversibly, and the result said nothing
-about which tab had acted. Claiming by deletion stopped both tabs running it; it did nothing to
-choose the right one.
+about which tab had acted. Deleting a command after reading it also let concurrent polls
+return duplicate claims.
+
+The server publishes each complete command by renaming a temporary file into the queue. After
+checking the target, the handler renames the command to a unique private name. Only the poll
+whose rename succeeds can return the command. It removes the private copy before replying.
+The concurrency regression test lives in `packages/safari/test/native/main.swift`.
 
 Now every content-script instance draws a random page token at load (`crypto.getRandomValues`, 32
 bits) and every id carries it: `3f9a2c1d-e12`. Three places enforce it, so no one of them has to be
@@ -1366,12 +1371,13 @@ with `EPERM`). So the default is kept: it is measured to work, and at about a se
 
 **Why a chunk cost a second, when the spec expected one round trip.** The page does poll again at
 once after running a command, but the server wrote the next chunk's command only after it had
-collected the last answer, which it checks for every 150 ms. By then that immediate poll had come
+collected the last answer, which it used to check for every 150 ms. By then that immediate poll had come
 back empty, and the page was waiting out its one-second interval. So each chunk paid the interval,
 not the channel. `networkGet` now keeps up to four chunk commands queued behind the first, which
 the page drains back to back; when a slice comes back one unit short (the page will not split an
 emoji), the queued ones start one unit late, so they are dropped and queued again from where the
-body really is. The new per-chunk cost is **unmeasured**: it needs a notarized build and the same
+body really is. The server now checks for results after successive waits of 20, 40 and 80 ms,
+then every 150 ms. The new per-chunk cost is **unmeasured**: it needs a notarized build and the same
 1.3 MB body.
 
 **An XHR is reset between `load` and `loadend` on a real Angular app.** On the PDF site (Angular 18
