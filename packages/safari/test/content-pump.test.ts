@@ -31,7 +31,7 @@ const flush = async () => {
 };
 
 describe("content.js pump", () => {
-  it("re-polls immediately after a command, then returns to the interval", async () => {
+  it("re-polls immediately after a command, polls fast briefly, then returns to the interval", async () => {
     const polls: Array<{ commands: Array<{ id: string }> }> = [
       { commands: [{ id: "c1" }] },
       { commands: [] },
@@ -39,7 +39,9 @@ describe("content.js pump", () => {
     ];
     const delays: number[] = [];
     const ran: string[] = [];
+    let clock = 1_000_000;
     const context: Record<string, any> = {
+      Date: { now: () => clock },
       browser: {
         runtime: {
           getManifest: () => ({ version: "1.0.0" }),
@@ -76,9 +78,17 @@ describe("content.js pump", () => {
     expect(ran).toEqual(["c1"]);
     expect(delays).toEqual([0]);
 
+    // Empty, but inside the window after the command: the next step of the
+    // sequence is probably about to be queued.
     context.cupertinoPumpNow();
     await flush();
-    expect(delays).toEqual([0, 1000]);
+    expect(delays).toEqual([0, 200]);
+
+    // The window is over: the idle cadence, as before any command.
+    clock += 2000;
+    context.cupertinoPumpNow();
+    await flush();
+    expect(delays).toEqual([0, 200, 1000]);
   });
 
   /**
@@ -359,5 +369,191 @@ describe("content.js pump, when a message never settles", () => {
     expect(page.pumpDelays()).toEqual([1000]);
     // Only the pump's reschedule is left: no timeout piles up per poll.
     expect(page.waits()).toBe(0);
+  });
+});
+
+/**
+ * Waking, the fast window, and single flight. A real-ish timer table (cleared
+ * timers never fire), a clock the test moves, and a poll whose answer the test
+ * releases, so a wake can land while a poll is out.
+ */
+describe("content.js pump, waking and pacing", () => {
+  type Timer = { fn: () => void; delay: number; live: boolean };
+
+  const livePage = (opts: { hidden?: boolean } = {}) => {
+    const timers: Timer[] = [];
+    const docListeners: Record<string, Array<() => void>> = {};
+    const pageListeners: Record<string, Array<(event: unknown) => void>> = {};
+    const pending: Array<(reply: unknown) => void> = [];
+    let clock = 5_000_000;
+    let polls = 0;
+    const document = {
+      hidden: opts.hidden ?? false,
+      title: "",
+      documentElement: { outerHTML: "" },
+      addEventListener: (type: string, listener: () => void) => {
+        (docListeners[type] ??= []).push(listener);
+      },
+    };
+    const context: Record<string, any> = {
+      Date: { now: () => clock },
+      browser: {
+        runtime: {
+          getManifest: () => ({ version: "1.0.0" }),
+          sendMessage: (message: { kind: string }) => {
+            if (message.kind !== "poll") return Promise.resolve(undefined);
+            polls += 1;
+            return new Promise((resolve) => pending.push(resolve));
+          },
+        },
+      },
+      setTimeout: (fn: () => void, delay: number) => timers.push({ fn, delay, live: true }),
+      clearTimeout: (id: number) => {
+        const timer = timers[id - 1];
+        if (timer) timer.live = false;
+      },
+      addEventListener: (type: string, listener: (event: unknown) => void) => {
+        (pageListeners[type] ??= []).push(listener);
+      },
+      MutationObserver: class {
+        observe() {}
+        disconnect() {}
+      },
+      document,
+      history: { pushState: () => {} },
+      location: { href: "https://app.example.com/", origin: "https://app.example.com" },
+      cupertinoRunCommand: () => ({ ok: true }),
+    };
+    context.window = context;
+    createContext(context);
+    runInContext(SOURCE, context);
+    const isPump = (t: Timer) => t.live && t.fn === context.cupertinoPumpNow;
+    return {
+      context,
+      document,
+      polls: () => polls,
+      /** Answer the oldest poll still out. */
+      answer: async (reply: unknown = { commands: [] }) => {
+        pending.shift()?.(reply);
+        await flush();
+      },
+      outstanding: () => pending.length,
+      /** Delays of the pump's live reschedules: a single loop has at most one. */
+      pumpDelays: () => timers.filter(isPump).map((t) => t.delay),
+      /** Fire the pump's live reschedule, as its clock running out would. */
+      fire: async () => {
+        const timer = timers.find(isPump);
+        if (timer) {
+          timer.live = false;
+          timer.fn();
+        }
+        await flush();
+      },
+      tick: (ms: number) => {
+        clock += ms;
+      },
+      show: async () => {
+        document.hidden = false;
+        for (const listener of docListeners.visibilitychange ?? []) listener();
+        await flush();
+      },
+      hide: async () => {
+        document.hidden = true;
+        for (const listener of docListeners.visibilitychange ?? []) listener();
+        await flush();
+      },
+      page: (type: string, event: unknown) => {
+        for (const listener of pageListeners[type] ?? []) listener(event);
+      },
+    };
+  };
+
+  it("polls at once when a hidden tab comes to the front, and cancels the hidden wait", async () => {
+    const page = livePage({ hidden: true });
+    await page.answer();
+    expect(page.pumpDelays()).toEqual([10_000]);
+
+    await page.show();
+    expect(page.polls()).toBe(2);
+    // The ten-second wait is gone: one loop, not two.
+    expect(page.pumpDelays()).toEqual([]);
+
+    await page.answer();
+    expect(page.pumpDelays()).toEqual([1000]);
+  });
+
+  it("does not wake on becoming visible while a poll is out, and that poll reschedules visibly", async () => {
+    const page = livePage({ hidden: true });
+    expect(page.outstanding()).toBe(1);
+
+    await page.show();
+    expect(page.polls()).toBe(1);
+
+    await page.answer();
+    expect(page.pumpDelays()).toEqual([1000]);
+  });
+
+  it("does not cut short a visible cadence", async () => {
+    const page = livePage();
+    await page.answer();
+    await page.hide();
+    await page.show();
+    expect(page.polls()).toBe(1);
+    expect(page.pumpDelays()).toEqual([1000]);
+  });
+
+  it("does not wake a page that has been hidden into the back/forward cache", async () => {
+    const page = livePage({ hidden: true });
+    await page.answer();
+    page.page("pagehide", { persisted: true });
+    await page.show();
+    expect(page.polls()).toBe(1);
+  });
+
+  it("runs one poll at a time however many wakes arrive", async () => {
+    const page = livePage();
+    page.context.cupertinoPumpNow();
+    page.context.cupertinoPumpNow();
+    await page.fire();
+    await flush();
+    expect(page.polls()).toBe(1);
+
+    await page.answer();
+    expect(page.pumpDelays()).toEqual([1000]);
+  });
+
+  it("bounds the fast window by time, for a hidden tab too", async () => {
+    const page = livePage({ hidden: true });
+    await page.answer({ commands: [{ id: "c1" }] });
+    expect(page.pumpDelays()).toEqual([0]);
+
+    await page.fire();
+    page.tick(100);
+    await page.answer();
+    expect(page.pumpDelays()).toEqual([200]);
+
+    let fast = 0;
+    for (;;) {
+      await page.fire();
+      page.tick(200);
+      await page.answer();
+      if (page.pumpDelays()[0] !== 200) break;
+      fast += 1;
+      expect(fast).toBeLessThan(20);
+    }
+    // Back to the hidden cadence once two seconds have passed since the command.
+    expect(page.pumpDelays()).toEqual([10_000]);
+    expect(fast).toBeLessThanOrEqual(10);
+  });
+
+  it("leaves no timer behind when the page is hidden into the cache mid-poll, and resumes on restore", async () => {
+    const page = livePage();
+    page.page("pagehide", { persisted: true });
+    await page.answer();
+    expect(page.pumpDelays()).toEqual([]);
+
+    page.page("pageshow", { persisted: true });
+    await flush();
+    expect(page.polls()).toBe(2);
   });
 });

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { PageCommandTimeoutError, PreconditionError } from "./errors.js";
@@ -187,6 +187,16 @@ export const pageOfRequest = (id: string): string | null => REQUEST_ID.exec(id)?
 export const channelDirectory = (pagesDirectory: string, name: string): string =>
   join(dirname(pagesDirectory), name);
 
+/** The steady wait between looks at `results/` once the fast first looks are spent. */
+export const POLL_INTERVAL_MS = 150;
+
+/** The first wait, doubled on each look until it reaches `POLL_INTERVAL_MS`. */
+const FIRST_POLL_MS = 20;
+
+/** How long to wait before look `attempt + 1`: 20, 40, 80, then 150 ms from then on. */
+export const pollDelay = (attempt: number): number =>
+  Math.min(POLL_INTERVAL_MS, FIRST_POLL_MS * 2 ** Math.min(attempt, 8));
+
 const isResult = (v: unknown): v is CommandResult =>
   typeof v === "object" && v !== null && typeof (v as CommandResult).id === "string";
 
@@ -229,10 +239,22 @@ export const runCommand = async (
   };
 
   const file = join(commands, `${id}.json`);
+  // Written aside and renamed in, so the queue never holds a half-written
+  // command: the handler reads every `*.json` it finds, and a poll landing
+  // between an in-place open and its write used to see a torn file. The
+  // staging name has no `.json` extension, so no reader ever picks it up, and
+  // `rename(2)` within one directory is atomic.
+  const staging = join(commands, `.${id}.tmp`);
   try {
     mkdirSync(commands, { recursive: true, mode: 0o700 });
-    writeFileSync(file, JSON.stringify(entry), { mode: 0o600 });
+    writeFileSync(staging, JSON.stringify(entry), { mode: 0o600 });
+    renameSync(staging, file);
   } catch (cause) {
+    try {
+      rmSync(staging, { force: true });
+    } catch {
+      // `commands` may not even be a directory; the error below says why.
+    }
     throw new PreconditionError(
       `Could not reach the Safari extension's command directory at ${commands}. The extension ` +
         `is part of Cupertino.app and Safari only loads it from a notarized copy, so this ` +
@@ -242,7 +264,7 @@ export const runCommand = async (
   }
 
   const resultFile = join(results, `${id}.json`);
-  while (now() < deadline) {
+  const collect = (): CommandResult | null => {
     try {
       const parsed: unknown = JSON.parse(readFileSync(resultFile, "utf8"));
       if (isResult(parsed)) {
@@ -254,7 +276,21 @@ export const runCommand = async (
     } catch {
       // Not there yet, or half-written. Both are "keep waiting".
     }
-    await sleep(150);
+    return null;
+  };
+
+  // Look again soon at first, then settle on the steady interval: a visible
+  // tab often answers well inside one steady step, and a flat 150 ms added
+  // most of a step to every fast action. Each sleep is clipped to the time
+  // left, and the result is read once more AT the deadline, so the wait
+  // neither overshoots it nor misses an answer that landed during the last
+  // sleep.
+  for (let attempt = 0; ; attempt += 1) {
+    const result = collect();
+    if (result) return result;
+    const remaining = deadline - now();
+    if (remaining <= 0) break;
+    await sleep(Math.min(pollDelay(attempt), remaining));
   }
 
   // Nobody claimed it, or nobody answered. Take the command back so it cannot

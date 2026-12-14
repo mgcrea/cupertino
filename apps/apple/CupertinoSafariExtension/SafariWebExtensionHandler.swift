@@ -55,6 +55,11 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
   /// only leave a record of what was clicked lying on disk.
   private static let channelTTL: TimeInterval = 60
 
+  /// How old an unparseable command must be before it counts as poison.
+  ///
+  /// Older servers published in place. Give those writes time to finish.
+  private static let tornCommandGrace: TimeInterval = 2
+
   func beginRequest(with context: NSExtensionContext) {
     let item = context.inputItems.first as? NSExtensionItem
     let message = item?.userInfo?[SFExtensionMessageKey] as? [String: Any]
@@ -99,12 +104,16 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
   /// store gives: an unsandboxed same-user process can read and write here with
   /// no Full Disk Access and no app group, so nothing in this lane needs a
   /// permission or a new entitlement. Measured in both directions.
-  private func channelDirectory(_ name: String) -> URL? {
+  ///
+  /// `create: false` is for a reader that has nothing to do when the directory
+  /// is missing: a poll before the server has ever queued a command.
+  private func channelDirectory(_ name: String, create: Bool = true) -> URL? {
     let fm = FileManager.default
     guard let support = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
     else { return nil }
     let dir = support.appendingPathComponent(name, isDirectory: true)
     if !fm.fileExists(atPath: dir.path) {
+      guard create else { return nil }
       try? fm.createDirectory(
         at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
     }
@@ -113,9 +122,8 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
 
   /// Hand out the commands waiting for this page, and delete them as we do.
   ///
-  /// CLAIMED BY DELETION, which is the whole concurrency design. Every allowed
-  /// page polls on its own timer, so without this two tabs on the same URL
-  /// would each run the same click. Deleting on hand-out makes a command
+  /// Every page polls independently. Moving the command out of the queue before
+  /// handing it to a page makes dispatch
   /// at-most-once: if the page dies before reporting, the command is simply
   /// lost and the server times out — which is the honest outcome, because a
   /// click that MIGHT have happened must never be retried automatically.
@@ -134,23 +142,66 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
   /// mismatch comes back as an error rather than a timeout. A poll with no
   /// token claims no such command, so the failure is a timeout, never a click
   /// on the wrong tab.
+  ///
+  /// The claim is a `rename(2)` of the command to a unique name, and only a
+  /// SUCCESSFUL rename claims. Handler requests can run concurrently, so two
+  /// polls can both read the same file. Measured: deleting the file as the
+  /// claim (`FileManager.removeItem`, or plain `unlink`) let concurrent polls
+  /// hand one command out more than once; a rename to a unique destination
+  /// succeeds for exactly one poll, which then deletes its private copy.
+  /// The destination has no `.json` extension, so no poll ever reads it.
   private func claimCommands(for url: String, page: String?) -> [[String: Any]] {
-    guard let dir = channelDirectory("commands") else { return [] }
-    let fm = FileManager.default
-    guard let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
-    else { return [] }
+    // No directory means the server has never queued anything: nothing to do,
+    // and nothing worth creating on every poll of every page.
+    guard let dir = channelDirectory("commands", create: false) else { return [] }
+    return Self.claimCommands(in: dir, for: url, page: page)
+  }
 
+  static func claimCommands(in dir: URL, for url: String, page: String?) -> [[String: Any]] {
+    let fm = FileManager.default
+    guard
+      let files = try? fm.contentsOfDirectory(
+        at: dir, includingPropertiesForKeys: [.contentModificationDateKey], options: [])
+    else { return [] }
+    let now = Date()
+    var queued: [URL] = []
+    for file in files {
+      if file.pathExtension == "json" {
+        queued.append(file)
+        continue
+      }
+      // A process can exit between staging and publication or between claim
+      // and cleanup. Discard abandoned copies without ever replaying them.
+      let name = file.lastPathComponent
+      if name.hasPrefix(".claimed-") || (name.hasPrefix(".") && name.hasSuffix(".tmp")),
+        let modified = try? file.resourceValues(forKeys: [.contentModificationDateKey])
+          .contentModificationDate,
+        now.timeIntervalSince(modified) > channelTTL
+      {
+        _ = unlink(file.path)
+      }
+    }
+    queued.sort { $0.lastPathComponent < $1.lastPathComponent }
     var claimed: [[String: Any]] = []
-    for file in files.sorted(by: { $0.lastPathComponent < $1.lastPathComponent })
-    where file.pathExtension == "json" {
+    for file in queued {
       guard let data = try? Data(contentsOf: file),
         let object = try? JSONSerialization.jsonObject(with: data),
         let command = object as? [String: Any]
       else {
         // Unreadable or not ours. Remove it rather than reading it forever:
         // this directory is a queue, and a poison entry must not survive to be
-        // re-examined on every poll by every page.
-        try? fm.removeItem(at: file)
+        // re-examined on every poll by every page. But NOT while it is fresh:
+        // older servers wrote commands in place, so a
+        // poll can land between its open and its write and read a torn file
+        // that is about to be a perfectly good command. A file that has gone
+        // (claimed by another poll) has no date and is left alone too.
+        if let modified =
+          (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?
+          .contentModificationDate,
+          now.timeIntervalSince(modified) > Self.tornCommandGrace
+        {
+          try? fm.removeItem(at: file)
+        }
         continue
       }
 
@@ -168,7 +219,11 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
         guard wanted == nil || wanted == url else { continue }
       }
 
-      try? fm.removeItem(at: file)
+      // Claim by renaming to a name only this poll knows, then delete that.
+      // A failed rename means another poll moved it first: it is theirs.
+      let claim = dir.appendingPathComponent(".claimed-" + UUID().uuidString).path
+      guard rename(file.path, claim) == 0 else { continue }
+      _ = unlink(claim)
       claimed.append(command)
       // One per poll. A page that has just been clicked is a page whose DOM has
       // moved, so element ids from before that click may no longer resolve —
@@ -230,6 +285,41 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
     }
     // Same TTL as a capture: an origin nobody has had open for half an hour
     // is browsing history, and has no business staying on disk.
+    pruneHeartbeatsIfDue(dir, now: now)
+  }
+
+  /// How often the heartbeat directory is swept, across every origin and
+  /// every handler process.
+  ///
+  /// Each origin stamps every five seconds, so sweeping on each stamp would
+  /// list and stat the whole directory several times a second with a few tabs
+  /// open — to delete entries that only expire after half an hour. Sweeping
+  /// every few minutes keeps the overshoot small against that TTL.
+  private static let heartbeatPruneInterval: TimeInterval = 5 * 60
+
+  /// Sweep the heartbeat directory at most once per `heartbeatPruneInterval`.
+  ///
+  /// The schedule lives on disk, in a marker's modification date, because the
+  /// handler is not one long-lived object: Safari may spin up a fresh instance,
+  /// or a fresh process, per request, so an in-memory "last swept" would
+  /// amortize nothing. The marker has no `.json` extension, so neither the
+  /// sweep nor the server's reader ever takes it for a heartbeat. Two handlers
+  /// racing past the check both sweep, which is harmless: deletion is
+  /// idempotent.
+  private func pruneHeartbeatsIfDue(_ dir: URL, now: Date) {
+    let marker = dir.appendingPathComponent(".swept")
+    if let swept =
+      (try? marker.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate,
+      // A marker from the future (the clock went back) must not stall the
+      // sweep until the clock catches up with it.
+      swept <= now, now.timeIntervalSince(swept) < Self.heartbeatPruneInterval
+    {
+      return
+    }
+    // Stamp first, so concurrent stamps from other origins see the sweep as
+    // done while it runs. If the stamp cannot be written, sweep anyway: an
+    // unbounded directory is worse than an unamortized one.
+    FileManager.default.createFile(atPath: marker.path, contents: nil)
     pruneChannel(dir, olderThan: Self.ttl)
   }
 
@@ -324,8 +414,13 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
       let url = message["url"] as? String, !url.isEmpty
     else { return false }
 
-    let (text, textTruncated) = clamp(message["text"] as? String ?? "", to: Self.maxTextBytes)
-    let (html, htmlTruncated) = clamp(message["html"] as? String ?? "", to: Self.maxHTMLBytes)
+    let (text, textClamped) = clamp(message["text"] as? String ?? "", to: Self.maxTextBytes)
+    let (html, htmlClamped) = clamp(message["html"] as? String ?? "", to: Self.maxHTMLBytes)
+    // The content script may already have cut the page before sending it, and
+    // says so. Either cut means the stored capture is not the whole page, so a
+    // flag from the page must survive a capture that then fits natively.
+    let textTruncated = (message["textTruncated"] as? Bool ?? false) || textClamped
+    let htmlTruncated = (message["htmlTruncated"] as? Bool ?? false) || htmlClamped
 
     var entry: [String: Any] = [
       "url": url,
@@ -363,8 +458,10 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
   /// cutting a `String` by count would let a page of emoji or CJK blow past the
   /// budget by a factor of four.
   private func clamp(_ value: String, to limit: Int) -> (String, Bool) {
+    // Native strings know their UTF-8 length, so the common case (the page
+    // fits) is answered without copying the whole page into a `Data`.
+    guard value.utf8.count > limit else { return (value, false) }
     let data = Data(value.utf8)
-    guard data.count > limit else { return (value, false) }
     // Walk back to the last valid boundary: cutting mid-sequence yields nil,
     // and at most three bytes are ever discarded.
     var cut = data.prefix(limit)
