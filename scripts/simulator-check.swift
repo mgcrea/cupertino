@@ -409,7 +409,8 @@ struct SimulatorCheck {
       -> AccessibilityDriver.Element
     {
       AccessibilityDriver.Element(
-        reference: .init { "e" }, role: role, subrole: subrole, identifier: nil, name: nil, value: nil,
+        reference: .init { "e" }, role: role, subrole: subrole, identifier: nil, name: nil,
+        value: nil,
         rect: rect, point: nil, pressable: false, depth: 7)
     }
     let screens = SimulatorServer.deviceHubScreens([

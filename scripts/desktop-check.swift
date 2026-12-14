@@ -137,7 +137,8 @@ struct DesktopCheck {
         let body = DesktopServer.treeBody(tree)
         let end = ContinuousClock.now
         if sample == 0 { continue }
-        print(mode, sample, "visited", tree.visited, "matched", tree.elements.count,
+        print(
+          mode, sample, "visited", tree.visited, "matched", tree.elements.count,
           "returned", body["returned"] ?? 0, "stop", tree.stoppedBy ?? "none",
           "walk", start.duration(to: walked), "render", walked.duration(to: end))
       }
@@ -146,8 +147,10 @@ struct DesktopCheck {
 
   static func main() {
     if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--benchmark" {
-      do { try benchmark(CommandLine.arguments[2]) }
-      catch { print(error.localizedDescription); exit(1) }
+      do { try benchmark(CommandLine.arguments[2]) } catch {
+        print(error.localizedDescription)
+        exit(1)
+      }
       return
     }
     print("\ndesktop server")
@@ -957,7 +960,8 @@ struct DesktopCheck {
       "several matches without an index are ambiguous, whole read or not",
       DesktopServer.pickMatch(count: 2, index: nil, stoppedBy: nil) == Pick.ambiguous
         && DesktopServer.pickMatch(count: 2, index: nil, stoppedBy: "nodes(4000)")
-          == Pick.ambiguous)
+          == Pick.ambiguous
+    )
     check(
       "an index past the matches is refused",
       DesktopServer.pickMatch(count: 2, index: 2, stoppedBy: nil) == Pick.pastEnd)
@@ -1556,11 +1560,13 @@ struct DesktopCheck {
 
     // What the tree says about menus, without opening one.
     let menuElement = AccessibilityDriver.Element(
-      reference: .init { "e1" }, role: "AXTextField", subrole: nil, identifier: nil, name: nil, value: nil,
+      reference: .init { "e1" }, role: "AXTextField", subrole: nil, identifier: nil, name: nil,
+      value: nil,
       rect: nil, point: nil, pressable: false, depth: 0, showsMenu: true)
     check("an element offering AXShowMenu says so", menuElement.json["showsMenu"] as? Bool == true)
     let plainElement = AccessibilityDriver.Element(
-      reference: .init { "e2" }, role: "AXButton", subrole: nil, identifier: nil, name: nil, value: nil,
+      reference: .init { "e2" }, role: "AXButton", subrole: nil, identifier: nil, name: nil,
+      value: nil,
       rect: nil, point: nil, pressable: true, depth: 0)
     check("and one that does not carries no key for it", plainElement.json["showsMenu"] == nil)
     let rowElement = AccessibilityDriver.Element(
@@ -1605,9 +1611,11 @@ struct DesktopCheck {
         elements: many, visited: many.count, seconds: 0.5, stoppedBy: nil, recovered: 0),
       extra: ["screen": ["note": String(repeating: "x", count: 2000)]])
     let issuedAfterRender = issued
-    check("only the rendered prefix and overflow probe need handles",
+    check(
+      "only the rendered prefix and overflow probe need handles",
       issued > 0 && issued <= (capped["returned"] as? Int ?? 0) + 1)
-    check("rendered elements reuse their handles",
+    check(
+      "rendered elements reuse their handles",
       many[0].handle == "e10000" && issued == issuedAfterRender)
     let cappedBytes = InProcessRPC.jsonText(capped).utf8.count
     check(
