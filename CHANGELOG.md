@@ -6,11 +6,34 @@ Notable changes to this repository. The format follows
 
 <!-- <generated:version> generated from package.json by `make version` — do not edit by hand -->
 
-Releases are tagged per artifact, and a tag names what it publishes: `mail-v1.46.0`,
-`notes-v1.46.0`, `reminders-v1.46.0`, `core-v1.46.0` for the npm packages, and `app-v1.46.0` for the
+Releases are tagged per artifact, and a tag names what it publishes: `mail-v1.46.1`,
+`notes-v1.46.1`, `reminders-v1.46.1`, `core-v1.46.1` for the npm packages, and `app-v1.46.1` for the
 signed macOS app. GitHub release notes are generated from commits; this file is the curated
 summary.
 <!-- </generated:version> -->
+
+## [1.46.1] - 2026-12-14
+
+**Desktop reads windows faster.** A walk of Finder that took a few seconds now takes about one,
+and a run you cancel stops between steps instead of finishing the one it was on.
+
+### Changed
+
+- **Desktop reads a window in fewer trips.** Role, identifier, title, description and children are
+  read together, so a walk of Finder that took two to four seconds now takes about one. Other apps
+  vary with how they answer.
+
+### Fixed
+
+- **A cancelled run stops where it is.** Esc during a scripted run is noticed between steps, during
+  a wait, and after a step has found its element but before it presses or types. The rest of a wait
+  is not sat out.
+- **One match on a cut-short walk is not acted on.** A step that finds a single element on a walk
+  stopped by its time or node limit used to act on it. Others the walk never reached may match too,
+  so the step refuses, and says to narrow the match or to pass `index: 0` for the one it saw.
+- **An app outside Desktop's reach is refused before Accessibility is asked for.** Asking about
+  an application Cupertino does not broker, while "Reach any application" is off, used to send you
+  to System Settings for a grant that would not help. It is refused as out of reach first.
 
 ## [1.46.0] - 2026-12-10
 
@@ -3836,7 +3859,8 @@ from source.
   keeps every unrelated key, leaves a recoverable backup, migrates a legacy `apple-*` entry only
   when this app wrote it, and cannot leave a truncated config or a stray temp file.
 
-[unreleased]: https://github.com/mgcrea/cupertino/compare/app-v1.46.0...HEAD
+[unreleased]: https://github.com/mgcrea/cupertino/compare/app-v1.46.1...HEAD
+[1.46.1]: https://github.com/mgcrea/cupertino/compare/app-v1.46.0...app-v1.46.1
 [1.46.0]: https://github.com/mgcrea/cupertino/compare/app-v1.45.1...app-v1.46.0
 [1.45.1]: https://github.com/mgcrea/cupertino/compare/app-v1.45.0...app-v1.45.1
 [1.45.0]: https://github.com/mgcrea/cupertino/compare/app-v1.44.1...app-v1.45.0

@@ -220,7 +220,48 @@ nonisolated enum Changelog {
   /// literal, and this one is releases of sections of entries of strings — the
   /// exact shape that turns into a multi-second type-check with no diagnostic.
   // swift-format-ignore
-  static let releases: [Release] = [v1_46_0, v1_45_1, v1_45_0, v1_44_1, v1_44_0]
+  static let releases: [Release] = [v1_46_1, v1_46_0, v1_45_1, v1_45_0, v1_44_1]
+
+  // swift-format-ignore
+  private static let v1_46_1: Release = Release(
+    version: "1.46.1",
+    date: "2026-12-14",
+    sections: [
+      Section(
+        name: "Changed",
+        lead: [],
+        entries: [
+          Entry(
+            ordinal: 0,
+            headline: "Desktop reads a window in fewer trips.",
+            body: [
+              "Role, identifier, title, description and children are read together, so a walk of Finder that took two to four seconds now takes about one. Other apps vary with how they answer.",
+            ]),
+        ]),
+      Section(
+        name: "Fixed",
+        lead: [],
+        entries: [
+          Entry(
+            ordinal: 1,
+            headline: "A cancelled run stops where it is.",
+            body: [
+              "Esc during a scripted run is noticed between steps, during a wait, and after a step has found its element but before it presses or types. The rest of a wait is not sat out.",
+            ]),
+          Entry(
+            ordinal: 2,
+            headline: "One match on a cut-short walk is not acted on.",
+            body: [
+              "A step that finds a single element on a walk stopped by its time or node limit used to act on it. Others the walk never reached may match too, so the step refuses, and says to narrow the match or to pass `index: 0` for the one it saw.",
+            ]),
+          Entry(
+            ordinal: 3,
+            headline: "An app outside Desktop's reach is refused before Accessibility is asked for.",
+            body: [
+              "Asking about an application Cupertino does not broker, while \"Reach any application\" is off, used to send you to System Settings for a grant that would not help. It is refused as out of reach first.",
+            ]),
+        ]),
+    ])
 
   // swift-format-ignore
   private static let v1_46_0: Release = Release(
@@ -307,53 +348,6 @@ nonisolated enum Changelog {
             headline: "The five surfaces the app serves itself work over HTTP.",
             body: [
               "Desktop, Screen, Shell, Simulator and Sound agree on an earlier MCP revision than the other surfaces, and a client sends that revision back with every request. 1.44.0's HTTP endpoint refused it, so Claude Code, Codex, Cursor and VS Code, once switched to HTTP, showed those five as failed to connect. Clients on the bridge were never affected. After updating, reconnect them (`/mcp` in Claude Code) or restart the client.",
-            ]),
-        ]),
-    ])
-
-  // swift-format-ignore
-  private static let v1_44_0: Release = Release(
-    version: "1.44.0",
-    date: "2026-11-26",
-    sections: [
-      Section(
-        name: "Added",
-        lead: [],
-        entries: [
-          Entry(
-            ordinal: 0,
-            headline: "Clients can reach Cupertino over HTTP, with no bridge process.",
-            body: [
-              "The app now serves every surface at `http://127.0.0.1:8830/s/<surface>` (8831 for a Debug build), on this Mac only. Claude Code, Cursor, VS Code and Codex are wired that way when you configure them fresh, each with a token of its own kept in Cupertino's Keychain and written into its config, which is then readable by you alone (mode 0600, backup included). A client already wired keeps the bridge and says \"Wired the old way\" with a Switch to HTTP button; nothing is rewritten without you pressing it. An HTTP client cannot start Cupertino the way the bridge does, so wiring one turns on Launch at login. Claude Desktop, LM Studio and Windsurf stay on the bridge, and so does a repository's `.mcp.json`, which is meant to be committed and never carries a token.",
-            ]),
-          Entry(
-            ordinal: 1,
-            headline: "The port and each client's token are in Settings.",
-            body: [
-              "Settings › General › HTTP endpoint sets the port, from 1024 to 65535. A port another app holds is refused and the old one kept. After a change, HTTP clients are rewritten to the new port at Cupertino's next launch or the next time a surface is switched, or at once by Update in each one's pane. An HTTP client's pane has Reset token, which issues a new token and rewrites its entries with it: \"A new token is written; the old one no longer works.\" Remove Cupertino's entries still signs a client out for good.",
-            ]),
-          Entry(
-            ordinal: 2,
-            headline: "Activity says how each session came in.",
-            body: [
-              "The Activity window and each surface's pane show `socket` or `http` beside the session's pid.",
-            ]),
-          Entry(
-            ordinal: 3,
-            headline: "Claude Code's allowlist is read for HTTP entries too.",
-            body: [
-              "An HTTP entry is judged by its URL against `serverUrl` patterns, as Claude Code judges a remote server, and the card offers the exact URL to add.",
-            ]),
-        ]),
-      Section(
-        name: "Changed",
-        lead: [],
-        entries: [
-          Entry(
-            ordinal: 4,
-            headline: "A server starts only when a session first needs it.",
-            body: [
-              "Every session used to start one node process per surface (Mail, Notes, Reminders and six more) the moment its client connected, whether or not it ever called one, at about 18 MB each. Cupertino now answers the handshake and the tool, prompt and resource lists itself, from what an identical server already replied, and starts the server at the session's first real call, which takes about 70 to 95 ms longer. A session that only connects and lists costs no process at all. Right after Cupertino launches nothing is recorded yet, so the first sessions still start their servers. `defaults write io.mgcrea.cupertino deferServerSpawn -bool false` turns it off for new connections.",
             ]),
         ]),
     ])
