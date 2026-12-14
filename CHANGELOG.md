@@ -12,6 +12,13 @@ signed macOS app. GitHub release notes are generated from commits; this file is 
 summary.
 <!-- </generated:version> -->
 
+## [Unreleased]
+
+### Added
+
+- **Help › Check for Updates….** The Help menu checks for a new Cupertino at once, as Settings ›
+  Updates › Check Now does.
+
 ## [1.46.1] - 2026-12-14
 
 **Desktop reads windows faster.** A walk of Finder that took a few seconds now takes about one,

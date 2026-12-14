@@ -1,6 +1,7 @@
 import AppKit
 import Observation
 import Sparkle
+import SwiftUI
 
 /// The update check — the one thing in this app that opens a socket to the
 /// internet, and the single documented exception to the claim in
@@ -210,5 +211,26 @@ extension UpdateController: SPUStandardUserDriverDelegate {
       isChecking = false
       DockPresence.update()
     }
+  }
+}
+
+/// Help › Check for Updates…, the same explicit check as the Updates pane's Check Now, and
+/// so consent in itself. Disabled while a check runs, and in a Debug build, whose `start()`
+/// builds no updater. The Help menu exists only while a window is open (`DockPresence`).
+struct CheckForUpdatesCommand: View {
+  private var updates: UpdateController { .shared }
+
+  var body: some View {
+    Divider()
+    Button("Check for Updates…") { updates.checkNow() }
+      .disabled(Self.isDebugBuild || updates.isChecking)
+  }
+
+  private static var isDebugBuild: Bool {
+    #if DEBUG
+      true
+    #else
+      false
+    #endif
   }
 }
