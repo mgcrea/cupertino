@@ -46,13 +46,17 @@ export const registerSearchTools = (server: McpServer, client: AppleMailClient):
       }),
       annotations: { readOnlyHint: true },
     },
-    async (args) =>
+    async (args, ctx) =>
       wrap(async () => {
-        const result = await client.searchMessages({
-          ...args,
-          limit: resolveLimit(args.limit, client.config.maxResults),
-          offset: args.offset ?? 0,
-        });
+        const result = await client.searchMessages(
+          {
+            ...args,
+            limit: resolveLimit(args.limit, client.config.maxResults),
+            offset: args.offset ?? 0,
+          },
+          // A client that gives up on a slow body scan stops the reads too.
+          { signal: ctx.mcpReq.signal },
+        );
         if (!result) {
           return {
             degraded: true,

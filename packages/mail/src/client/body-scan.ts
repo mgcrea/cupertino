@@ -56,6 +56,32 @@ export type BodyScanOptions = {
   maxBytes: number;
   /** Resolve a rowid to a message file. Returns null when there is no file. */
   locate: (rowid: number) => string | null;
+  /**
+   * Stops the scan between two messages. The scan rejects with the signal's
+   * reason rather than returning what it had: a cancelled scan is a prefix,
+   * and a prefix must never read as an answer.
+   */
+  signal?: AbortSignal | undefined;
+  /**
+   * How long the scan may hold the event loop before it yields, in ms. The
+   * reads are synchronous, so without a yield a 2,000-message scan holds the
+   * whole server for about a second: other requests queue behind it and a
+   * `notifications/cancelled` for this very request cannot be read until the
+   * scan is over. 0 yields after every message.
+   */
+  sliceMs?: number | undefined;
+};
+
+/** One slice is ~20 warm reads: short enough to keep the server responsive. */
+const DEFAULT_SLICE_MS = 10;
+
+/** `setImmediate`, not a microtask: it lets pending I/O (stdin) run first. */
+const yieldToLoop = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+
+const throwIfAborted = (signal: AbortSignal | undefined): void => {
+  if (signal?.aborted) {
+    throw signal.reason ?? new DOMException("The body scan was cancelled.", "AbortError");
+  }
 };
 
 /**
@@ -67,18 +93,34 @@ export type BodyScanOptions = {
 const matches = (haystack: string, needle: string): boolean =>
   haystack.toLowerCase().includes(needle);
 
-export const scanBodies = (opts: BodyScanOptions): BodyScanOutcome => {
+/**
+ * Reads and matches the candidates, yielding to the event loop every
+ * `sliceMs` so the server keeps answering (and hears a cancellation) while a
+ * long scan runs. A packaged worker would also keep the loop free, but the
+ * scan is I/O-bound sync reads of a few hundred µs each: slicing them costs
+ * one `setImmediate` per ~20 messages, against a worker's spawn and a second
+ * copy of the parse code in the bundle.
+ */
+export const scanBodies = async (opts: BodyScanOptions): Promise<BodyScanOutcome> => {
+  throwIfAborted(opts.signal);
   if (opts.candidates.length > opts.bound) {
     return { status: "over-bound", candidates: opts.candidates.length, bound: opts.bound };
   }
 
   const started = performance.now();
+  const sliceMs = opts.sliceMs ?? DEFAULT_SLICE_MS;
   const needle = opts.term.toLowerCase();
   const matched: number[] = [];
   let unreadable = 0;
   let scanned = 0;
+  let sliceStarted = started;
 
   for (const rowid of opts.candidates) {
+    if (performance.now() - sliceStarted >= sliceMs) {
+      await yieldToLoop();
+      sliceStarted = performance.now();
+    }
+    throwIfAborted(opts.signal);
     const path = opts.locate(rowid);
     if (!path) {
       unreadable += 1;

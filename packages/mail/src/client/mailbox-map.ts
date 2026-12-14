@@ -46,6 +46,8 @@ export class MailboxMap {
   readonly #now: () => number;
 
   #cache: { at: number; accounts: MailAccount[] } | null = null;
+  /** The UUIDs the last read left out, so a ref into one is refused without asking Mail again. */
+  #excluded = new Set<string>();
   /** The one read in flight, so concurrent callers share it rather than queue several. */
   #inflight: Promise<MailAccount[]> | null = null;
 
@@ -96,6 +98,7 @@ export class MailboxMap {
       .run<MailAccount[]>(LIST_ACCOUNTS)
       .then((raw) => {
         const accounts = raw.filter((a) => this.#admits(a));
+        this.#excluded = new Set(raw.filter((a) => !this.#admits(a)).map((a) => a.id));
         this.#cache = { at: this.#now(), accounts };
         return accounts;
       })
@@ -103,6 +106,39 @@ export class MailboxMap {
         this.#inflight = null;
       });
     return this.#inflight;
+  }
+
+  /**
+   * Refuse account UUIDs the allowlist does not admit, before anything is
+   * asked of Mail on their behalf.
+   *
+   * A message ref carries its account's UUID, and every lane that takes one —
+   * the Apple Events fallbacks, the writes, threading — addresses Mail by that
+   * UUID directly. The filtered account list therefore guards nothing on those
+   * paths unless the ref is checked against it first; this is that check.
+   *
+   * Free with no allowlist, and with one costs no Apple Event for a UUID the
+   * allowlist names or the cached list holds. A UUID the last read excluded is
+   * refused from the cache; one it never saw earns one fresh read, as in
+   * `resolveAccount`, since an account added in Mail since then may be admitted.
+   */
+  async assertAdmitted(accountUuids: Iterable<string>): Promise<void> {
+    if (!this.restricted) return;
+    const pending = new Set(accountUuids);
+    for (const id of this.#allowlist) pending.delete(id);
+    if (pending.size === 0) return;
+    const settle = (accounts: MailAccount[]) => {
+      for (const a of accounts) pending.delete(a.id);
+    };
+    settle(await this.accounts());
+    if ([...pending].some((id) => !this.#excluded.has(id))) settle(await this.accounts(true));
+    const [refused] = pending;
+    if (refused !== undefined) {
+      throw new PreconditionError(
+        `No account with id ${refused} is visible. An allowlist is active (APPLE_MAIL_ACCOUNTS), ` +
+          "and refs into accounts it does not admit are refused.",
+      );
+    }
   }
 
   /**

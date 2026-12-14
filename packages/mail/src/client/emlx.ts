@@ -1,6 +1,7 @@
 import {
   closeSync,
   existsSync,
+  fstatSync,
   openSync,
   readdirSync,
   readFileSync,
@@ -74,6 +75,28 @@ export type LocateMessageOptions = {
   /** Mailbox name as Mail spells it, e.g. "INBOX" or "All Mail". */
   mailbox: string;
   rowid: number;
+  /**
+   * Shares directory work across a batch of lookups (a body scan). Without it
+   * each lookup lists the mailbox directory again and each miss repeats both
+   * walks. Request-local: build one per batch, never keep it, since a cached
+   * listing does not see a mailbox Mail creates meanwhile.
+   */
+  cache?: EmlxLookupCache | undefined;
+};
+
+/** Memo for `lookupEmlx`: successful directory listings and walk results, by key. */
+export type EmlxLookupCache = Map<string, string[]>;
+
+export const createEmlxLookupCache = (): EmlxLookupCache => new Map();
+
+const memo = (cache: EmlxLookupCache | undefined, key: string, fn: () => string[]): string[] => {
+  if (!cache) return fn();
+  let value = cache.get(key);
+  if (!value) {
+    value = fn();
+    cache.set(key, value);
+  }
+  return value;
 };
 
 /**
@@ -108,7 +131,7 @@ export type EmlxLookup =
  * whole message-file lane out on those accounts without ever saying so.
  */
 export const lookupEmlx = (opts: LocateMessageOptions): EmlxLookup => {
-  const search = new MailboxSearch(opts.rowid);
+  const search = new MailboxSearch(opts.rowid, opts.cache);
 
   // Fast path: the mailbox name spells its own directory. A flat `INBOX` costs
   // one stat and no walk at all, exactly as it did before nesting was handled.
@@ -125,9 +148,9 @@ export const lookupEmlx = (opts: LocateMessageOptions): EmlxLookup => {
    * is the answer, which settles the ambiguity against the message that
    * actually exists rather than by guessing at the name.
    */
-  const mboxDirs = resolveMailboxDirs(opts.accountDirectory, opts.mailbox).filter(
-    (d) => d !== derived,
-  );
+  const mboxDirs = memo(opts.cache, `mbox\0${opts.accountDirectory}\0${opts.mailbox}`, () =>
+    resolveMailboxDirs(opts.accountDirectory, opts.mailbox),
+  ).filter((d) => d !== derived);
   for (const mboxDir of mboxDirs) {
     const hit = search.in(mboxDir);
     if (hit) return hit;
@@ -160,19 +183,26 @@ class MailboxSearch {
   denied = false;
   readonly #relative: string;
   readonly #names: string[];
+  readonly #cache: EmlxLookupCache | undefined;
 
-  constructor(rowid: number) {
+  constructor(rowid: number, cache?: EmlxLookupCache) {
     this.#relative = join("Data", shardPath(rowid), "Messages");
     this.#names = [`${rowid}.emlx`, `${rowid}.partial.emlx`];
+    this.#cache = cache;
   }
 
   in(mboxDir: string): Extract<EmlxLookup, { found: true }> | null {
-    let inner: string[];
-    try {
-      inner = readdirSync(mboxDir).filter((d) => !d.startsWith("."));
-    } catch (err) {
-      if (isPermissionError(err)) this.denied = true;
-      return null;
+    const key = `ls\0${mboxDir}`;
+    let inner = this.#cache?.get(key);
+    if (!inner) {
+      try {
+        inner = readdirSync(mboxDir).filter((d) => !d.startsWith("."));
+      } catch (err) {
+        // Not cached, so a denial is reported by every lookup that meets it.
+        if (isPermissionError(err)) this.denied = true;
+        return null;
+      }
+      this.#cache?.set(key, inner);
     }
 
     // Fast path: the derived shard.
@@ -188,7 +218,9 @@ class MailboxSearch {
     // is what stops a future layout change from taking the body lane out entirely.
     for (const uuid of inner) {
       const dataRoot = join(mboxDir, uuid, "Data");
-      for (const dir of findMessagesDirs(dataRoot, 0)) {
+      for (const dir of memo(this.#cache, `data\0${dataRoot}`, () =>
+        findMessagesDirs(dataRoot, 0),
+      )) {
         for (const name of this.#names) {
           const candidate = join(dir, name);
           if (existsSync(candidate)) return foundAt(candidate, name);
@@ -350,11 +382,7 @@ export const readEmlx = (
   const root: MimePart = parsePart(mime);
   const picked = bestBody(root);
 
-  const encoded = Buffer.from(picked.text, "utf8");
-  const truncated = encoded.length > opts.maxBodyBytes;
-  const body = truncated
-    ? `${encoded.subarray(0, opts.maxBodyBytes).toString("utf8")}\n\n[truncated: ${encoded.length} bytes total]`
-    : picked.text;
+  const { body, truncated } = truncateUtf8Body(picked.text, opts.maxBodyBytes);
 
   /*
    * Reconcile the parsed attachment list against the disk.
@@ -450,11 +478,41 @@ export type SourcePage = {
  * carries the adjusted end, so paging by it reassembles the source exactly.
  * A page can come back up to three bytes short of `maxBytes` for that reason.
  */
-export const pageUtf8 = (buf: Buffer, offset: number, maxBytes: number): SourcePage => {
+export const pageUtf8 = (buf: Buffer, offset: number, maxBytes: number): SourcePage =>
+  pageWindow(buf, 0, buf.length, offset, maxBytes);
+
+/**
+ * The bytes `pageWindow` looks at for one page: three before `offset` (the
+ * start's back-off) through the byte at `offset + maxBytes` (the end's
+ * continuation test), clamped to `[0, length]`.
+ */
+const pageSpan = (
+  length: number,
+  offset: number,
+  maxBytes: number,
+): { from: number; to: number } => {
+  const to = Math.min(length, offset + maxBytes + 1);
+  return { from: Math.min(Math.max(0, offset - 3), to), to };
+};
+
+/**
+ * `pageUtf8` over a window of a longer byte sequence: `window[0]` is byte
+ * `base` of a sequence `length` bytes long. The window must cover `pageSpan`,
+ * which is every byte the back-off reads and every byte the page returns, so
+ * the file lane can page without holding the whole message.
+ */
+const pageWindow = (
+  window: Buffer,
+  base: number,
+  length: number,
+  offset: number,
+  maxBytes: number,
+): SourcePage => {
+  const byteAt = (i: number): number => window[i - base] ?? 0;
   const startOf = (at: number): number => {
-    let i = Math.min(at, buf.length);
-    for (let n = 0; n < 3 && i > 0 && i < buf.length; n++) {
-      if (((buf[i] ?? 0) & 0xc0) !== 0x80) break;
+    let i = Math.min(at, length);
+    for (let n = 0; n < 3 && i > 0 && i < length; n++) {
+      if ((byteAt(i) & 0xc0) !== 0x80) break;
       i--;
     }
     return i;
@@ -462,20 +520,102 @@ export const pageUtf8 = (buf: Buffer, offset: number, maxBytes: number): SourceP
   const start = startOf(offset);
   // A page too small to hold the character it starts on still has to move.
   let end = startOf(offset + maxBytes);
-  if (end <= start) end = Math.min(buf.length, offset + maxBytes);
+  if (end <= start) end = Math.min(length, offset + maxBytes);
   return {
-    source: buf.subarray(start, end).toString("utf8"),
-    totalBytes: buf.length,
-    truncated: end < buf.length,
+    source: window.subarray(start - base, end - base).toString("utf8"),
+    totalBytes: length,
+    truncated: end < length,
     nextOffset: end,
   };
 };
 
-/** Raw RFC 5322 source, for header forensics. Capped and offsettable. */
+/** Read `length` bytes at `position`, looping over short reads; stops at EOF. */
+const readAt = (fd: number, position: number, length: number): Buffer => {
+  const buf = Buffer.alloc(length);
+  let filled = 0;
+  while (filled < length) {
+    const n = readSync(fd, buf, filled, length - filled, position + filled);
+    if (n === 0) break;
+    filled += n;
+  }
+  return filled === length ? buf : buf.subarray(0, filled);
+};
+
+/** How much of the length-prefix line `readEmlxSource` parses; a real one is a few digits. */
+const PREFIX_PARSE_BYTES = 4096;
+
+/**
+ * Where `splitEmlx` would put the MIME payload, found with positional reads.
+ *
+ * Same rules: no newline anywhere means the whole file is the payload; a
+ * prefix that is not a positive number means everything after the first
+ * newline; otherwise the declared length, never past the end of the file.
+ * Only the first `PREFIX_PARSE_BYTES` of the prefix line are parsed.
+ */
+const emlxPayloadSpan = (fd: number, size: number): { start: number; end: number } => {
+  const CHUNK = 4096;
+  let head: Buffer | null = null;
+  let newline = -1;
+  for (let at = 0; at < size; at += CHUNK) {
+    const chunk = readAt(fd, at, Math.min(CHUNK, size - at));
+    if (chunk.length === 0) break;
+    head ??= chunk;
+    const i = chunk.indexOf(0x0a);
+    if (i !== -1) {
+      newline = at + i;
+      break;
+    }
+  }
+  if (newline === -1 || head === null) return { start: 0, end: size };
+  const prefix = head.subarray(0, Math.min(newline, PREFIX_PARSE_BYTES, head.length));
+  const declared = Number.parseInt(prefix.toString("ascii").trim(), 10);
+  const start = newline + 1;
+  if (!Number.isFinite(declared) || declared <= 0) return { start, end: size };
+  return { start, end: Math.min(start + declared, size) };
+};
+
+/**
+ * Raw RFC 5322 source, for header forensics. Capped and offsettable.
+ *
+ * Reads only the length prefix and the page asked for (plus the few bytes
+ * either side that keep a cut off a character), so paging a 20 MB message
+ * costs one page of memory, not the file. Offsets count from the start of the
+ * MIME payload, as `pageUtf8` over `splitEmlx` did.
+ */
 export const readEmlxSource = (
   path: string,
   opts: { offset: number; maxBytes: number },
-): SourcePage => pageUtf8(splitEmlx(readFileSync(path)), opts.offset, opts.maxBytes);
+): SourcePage => {
+  const fd = openSync(path, "r");
+  try {
+    const { start, end } = emlxPayloadSpan(fd, fstatSync(fd).size);
+    const length = end - start;
+    const span = pageSpan(length, opts.offset, opts.maxBytes);
+    const window = readAt(fd, start + span.from, span.to - span.from);
+    // A file that shrank under us reads short: page what is really there.
+    const actual = span.from + window.length < span.to ? span.from + window.length : length;
+    return pageWindow(window, span.from, actual, opts.offset, opts.maxBytes);
+  } finally {
+    closeSync(fd);
+  }
+};
+
+/**
+ * Cut text to at most `maxBytes` of UTF-8, never inside a character, with the
+ * same explicit marker for both file and AppleScript reads.
+ */
+export const truncateUtf8Body = (
+  text: string,
+  maxBytes: number,
+): { body: string; truncated: boolean } => {
+  const length = Buffer.byteLength(text, "utf8");
+  if (length <= maxBytes) return { body: text, truncated: false };
+  // Buffer.write stops before a partial UTF-8 character.
+  const prefix = Buffer.alloc(maxBytes);
+  const written = prefix.write(text, "utf8");
+  const cut = prefix.toString("utf8", 0, written);
+  return { body: `${cut}\n\n[truncated: ${length} bytes total]`, truncated: true };
+};
 
 // ─── attachment extraction ───────────────────────────────────────────────────
 

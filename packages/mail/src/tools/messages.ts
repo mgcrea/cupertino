@@ -1,6 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 
+import { truncateUtf8Body } from "../client/emlx.js";
 import type { AppleMailClient } from "../client/mail.js";
 import { messageRefArg, wrap } from "./util.js";
 
@@ -47,7 +48,12 @@ export const registerMessageTools = (
 
         if (!parsed) {
           // AppleScript fallback: Mail hands back display text, not MIME, so
-          // there is no attachment manifest to report here.
+          // there is no attachment manifest to report here. The body is held
+          // to the same limit, and marked the same way, as the file lane's.
+          const { body, truncated } = truncateUtf8Body(
+            message.content ?? "",
+            maxBodyBytes ?? client.config.bodyMaxBytes,
+          );
           return {
             ref: message.ref,
             source,
@@ -56,7 +62,8 @@ export const registerMessageTools = (
             dateReceived: message.dateReceived,
             read: message.read,
             flagged: message.flagged,
-            body: message.content ?? "",
+            truncated,
+            body,
             // The reason comes from an actual lookup rather than a fixed guess.
             // The old text always blamed Full Disk Access, which sent people to
             // a setting that was already correct whenever the real cause was a

@@ -179,39 +179,39 @@ describe("readEmlxBodyText", () => {
 });
 
 describe("scanBodies", () => {
-  it("matches on body text that appears in no subject or sender", () => {
-    const out = scan("invoice", [1, 2, 3]);
+  it("matches on body text that appears in no subject or sender", async () => {
+    const out = await scan("invoice", [1, 2, 3]);
     expect(out.status).toBe("ok");
     if (out.status !== "ok") return;
     expect(out.matched).toEqual([1]);
     expect(out.scanned).toBe(3);
   });
 
-  it("finds a term that sits below an inline image", () => {
-    const out = scan("wednesday", [1, 5]);
+  it("finds a term that sits below an inline image", async () => {
+    const out = await scan("wednesday", [1, 5]);
     expect(out.status === "ok" && out.matched).toEqual([5]);
   });
 
-  it("does not match a css token from a truncated style block", () => {
-    const out = scan("Helvetica", [6], 100, 1_024);
+  it("does not match a css token from a truncated style block", async () => {
+    const out = await scan("Helvetica", [6], 100, 1_024);
     expect(out.status).toBe("ok");
     if (out.status !== "ok") return;
     expect(out.matched).toEqual([]);
     expect(out.scanned).toBe(1);
   });
 
-  it("is case-insensitive, like the subject search it sits beside", () => {
-    const out = scan("INVOICE", [1, 2, 3]);
+  it("is case-insensitive, like the subject search it sits beside", async () => {
+    const out = await scan("INVOICE", [1, 2, 3]);
     expect(out.status === "ok" && out.matched).toEqual([1]);
   });
 
-  it("preserves the index's ordering of the survivors", () => {
-    const out = scan("friday", [3, 2, 1]);
+  it("preserves the index's ordering of the survivors", async () => {
+    const out = await scan("friday", [3, 2, 1]);
     expect(out.status === "ok" && out.matched).toEqual([2, 1]);
   });
 
-  it("counts unreadable candidates instead of failing the whole query", () => {
-    const out = scan("invoice", [1, 999]);
+  it("counts unreadable candidates instead of failing the whole query", async () => {
+    const out = await scan("invoice", [1, 999]);
     expect(out.status).toBe("ok");
     if (out.status !== "ok") return;
     expect(out.matched).toEqual([1]);
@@ -225,8 +225,8 @@ describe("scanBodies", () => {
    * naming both numbers, and must NOT return the matches it would have found in
    * a truncated prefix.
    */
-  it("refuses over the bound rather than scanning a prefix", () => {
-    const out = scan("invoice", [1, 2, 3, 4], 3);
+  it("refuses over the bound rather than scanning a prefix", async () => {
+    const out = await scan("invoice", [1, 2, 3, 4], 3);
     expect(out.status).toBe("over-bound");
     if (out.status !== "over-bound") return;
     expect(out.candidates).toBe(4);
@@ -234,8 +234,8 @@ describe("scanBodies", () => {
     expect(out).not.toHaveProperty("matched");
   });
 
-  it("scans exactly at the bound", () => {
-    expect(scan("invoice", [1, 2, 3], 3).status).toBe("ok");
+  it("scans exactly at the bound", async () => {
+    expect((await scan("invoice", [1, 2, 3], 3)).status).toBe("ok");
   });
 
   /**
@@ -245,18 +245,18 @@ describe("scanBodies", () => {
    * message with a very long body can hide a word past the cap, and that is
    * what APPLE_MAIL_BODY_SCAN_BYTES exists to raise.
    */
-  it("misses a term sitting past the read cap", () => {
+  it("misses a term sitting past the read cap", async () => {
     const long = write(5, plain(`${"padding ".repeat(4_000)}needle-past-the-cap`));
     paths.set(5, long);
-    const capped = scan("needle-past-the-cap", [5], 100, 1_024);
+    const capped = await scan("needle-past-the-cap", [5], 100, 1_024);
     expect(capped.status === "ok" && capped.matched).toEqual([]);
 
-    const generous = scan("needle-past-the-cap", [5], 100, 65_536);
+    const generous = await scan("needle-past-the-cap", [5], 100, 65_536);
     expect(generous.status === "ok" && generous.matched).toEqual([5]);
   });
 
-  it("finds nothing when nothing matches, and says it scanned", () => {
-    const out = scan("zzzz-no-such-word", [1, 2, 3]);
+  it("finds nothing when nothing matches, and says it scanned", async () => {
+    const out = await scan("zzzz-no-such-word", [1, 2, 3]);
     expect(out.status).toBe("ok");
     if (out.status !== "ok") return;
     expect(out.matched).toEqual([]);

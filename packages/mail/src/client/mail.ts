@@ -20,6 +20,7 @@ import { MailAxLane } from "./ax.js";
 import { scanBodies } from "./body-scan.js";
 import { composeNatively } from "./compose.js";
 import {
+  createEmlxLookupCache,
   extractAttachment,
   lookupEmlx,
   pageUtf8,
@@ -185,6 +186,9 @@ type MessageFileLookup =
 const displayName = (name: string): string =>
   name.includes(",") ? `"${name.replaceAll(/["\\]/g, "\\$&")}"` : name;
 
+/** One index mailbox row resolved to the account and mailbox name Mail scripts. */
+type MailboxEntry = { accountUuid: string; mailbox: string; url: string };
+
 /** One mailbox of one account, as a single map key. */
 const mailboxKey = (accountUuid: string, name: string): string => `${accountUuid}\u0000${name}`;
 
@@ -250,9 +254,13 @@ export class AppleMailClient {
   readonly #ax: MailAxLane | null;
 
   #located: LocateResult | null = null;
-  #index: EnvelopeIndex | null = null;
   #indexError: string | null = null;
-  #indexTried = false;
+  /**
+   * The one attempt at opening the index, shared by every caller. A boolean
+   * set before the first `await` let a second caller arriving while `locate()`
+   * was still asking Mail read the not-yet-set handle and answer "no index".
+   */
+  #indexOpening: Promise<EnvelopeIndex | null> | null = null;
 
   constructor(opts: AppleMailClientOptions) {
     this.config = opts.config;
@@ -491,15 +499,19 @@ export class AppleMailClient {
   async #indexScope(
     account: MailAccount,
     name: string,
-  ): Promise<{ index: EnvelopeIndex; rowids: number[] } | { reason: string }> {
+  ): Promise<
+    | { index: EnvelopeIndex; rowids: number[]; lookup: Map<number, MailboxEntry> }
+    | { reason: string }
+  > {
     const index = await this.index();
     if (!index)
       return { reason: `The search index is unavailable: ${this.#indexError ?? "unknown"}` };
-    const rowids = this.#indexRowids(await this.mailboxLookup(), account.id, name);
+    const lookup = await this.mailboxLookup();
+    const rowids = this.#indexRowids(lookup, account.id, name);
     if (rowids.length === 0) {
       return { reason: `Mail's search index holds no mailbox "${name}" for "${account.name}".` };
     }
-    return { index, rowids };
+    return { index, rowids, lookup };
   }
 
   /**
@@ -523,7 +535,7 @@ export class AppleMailClient {
       const recent = await this.listRecent(account, name, limit);
       return { ...recent, source: "applescript", fallbackReason: scope.reason };
     }
-    const lookup = await this.mailboxLookup();
+    const byUrl = this.#byUrl(scope.lookup);
     // Each ref names the mailbox listed, as the Apple Events lane's did, not
     // the one the row lives in: a Gmail INBOX holds its messages by label, and
     // a move or delete by an All Mail ref would act on All Mail. The message's
@@ -531,7 +543,7 @@ export class AppleMailClient {
     const messages = scope.index
       .search({ mailboxRowids: scope.rowids, limit, offset: 0 })
       .map((r) => {
-        const summary = this.#rowToSummary(r, lookup);
+        const summary = this.#rowToSummary(r, byUrl);
         return summary
           ? { ...summary, ref: encodeRef({ accountUuid: account.id, mailbox: name, id: r.rowid }) }
           : null;
@@ -609,12 +621,24 @@ export class AppleMailClient {
     return { ...raw, messages: raw.messages.map((m) => this.#withRef(m)) };
   }
 
+  /**
+   * Refuse refs into accounts APPLE_MAIL_ACCOUNTS excludes, before any lane is
+   * asked anything. Every ref-taking method calls this first: the lanes address
+   * Mail by the ref's account UUID, which the filtered account list never sees.
+   * With no allowlist it returns at once, with no account read.
+   */
+  async #admitRefs(refs: Iterable<{ accountUuid: string }>): Promise<void> {
+    if (!this.mailboxes.restricted) return;
+    await this.mailboxes.assertAdmitted([...refs].map((r) => r.accountUuid));
+  }
+
   /** Resolve message ids inside one mailbox. This is the search-to-action bridge. */
   async getMessages(
     ref: { accountUuid: string; mailbox: string },
     ids: number[],
     opts: { withContent?: boolean; withSource?: boolean; withHeaders?: boolean } = {},
   ): Promise<MessageSummary[]> {
+    await this.#admitRefs([ref]);
     const raw = await withBusyRetry(() =>
       this.runner.run<(Omit<MessageSummary, "ref"> & MessageIdentity & { found?: boolean })[]>(
         GET_MESSAGES,
@@ -638,28 +662,29 @@ export class AppleMailClient {
    * retried on every call: the usual cause is a missing permission, which will
    * not change until the user restarts the host app anyway.
    */
-  async index(): Promise<EnvelopeIndex | null> {
-    if (this.#indexTried) return this.#index;
-    this.#indexTried = true;
+  index(): Promise<EnvelopeIndex | null> {
+    this.#indexOpening ??= this.#openIndex();
+    return this.#indexOpening;
+  }
 
+  async #openIndex(): Promise<EnvelopeIndex | null> {
     if (this.config.indexMode === "off") {
       this.#indexError = "APPLE_MAIL_INDEX_MODE=off";
       return null;
     }
-    const located = await this.locate();
-    if (!located.envelopeIndexPath) {
-      this.#indexError = located.reason;
-      return null;
-    }
     try {
-      this.#index = new EnvelopeIndex(
+      const located = await this.locate();
+      if (!located.envelopeIndexPath) {
+        this.#indexError = located.reason;
+        return null;
+      }
+      return new EnvelopeIndex(
         openIndex(located.envelopeIndexPath, this.config.indexMode, this.#logger),
       );
     } catch (err) {
       this.#indexError = err instanceof Error ? err.message : String(err);
-      this.#index = null;
+      return null;
     }
-    return this.#index;
   }
 
   get indexError(): string | null {
@@ -680,14 +705,13 @@ export class AppleMailClient {
    * no account UUID in the host position, so entries that do not resolve are
    * dropped rather than guessed at.
    */
-  async mailboxLookup(): Promise<
-    Map<number, { accountUuid: string; mailbox: string; url: string }>
-  > {
+  async mailboxLookup(): Promise<Map<number, MailboxEntry>> {
     const index = await this.index();
-    const map = new Map<number, { accountUuid: string; mailbox: string; url: string }>();
+    const map = new Map<number, MailboxEntry>();
     if (!index) return map;
+    const accounts = await this.mailboxes.accounts();
     for (const row of index.mailboxes()) {
-      const resolved = await this.mailboxes.resolveIndexUrl(row.url);
+      const resolved = this.mailboxes.resolveIndexUrlIn(accounts, row.url);
       if (!resolved) continue;
       map.set(row.rowid, {
         accountUuid: resolved.account.id,
@@ -699,6 +723,18 @@ export class AppleMailClient {
   }
 
   /**
+   * The same entries keyed by mailbox URL, which is what a message row names.
+   * Built once per request from that request's lookup, so turning N rows into
+   * summaries costs N map reads rather than N scans of every mailbox. The
+   * first entry for a URL wins, as the scan it replaces found it first.
+   */
+  #byUrl(lookup: Map<number, MailboxEntry>): Map<string, MailboxEntry> {
+    const byUrl = new Map<string, MailboxEntry>();
+    for (const entry of lookup.values()) if (!byUrl.has(entry.url)) byUrl.set(entry.url, entry);
+    return byUrl;
+  }
+
+  /**
    * Index rowids for mailbox names, each resolved exactly as `searchMessages`
    * resolves its `mailbox` filter (same lookup, same refusal naming an unknown
    * one), then united. A watch scopes itself with this so "Archive" means the
@@ -706,17 +742,26 @@ export class AppleMailClient {
    */
   async mailboxRowidsFor(names: string[]): Promise<number[]> {
     const rowids = new Set<number>();
+    if (!names.length) return [];
+    const lookup = await this.mailboxLookup();
     for (const mailbox of names) {
-      for (const id of (await this.#targetMailboxRowids({ mailbox })) ?? []) rowids.add(id);
+      for (const id of (await this.#targetMailboxRowids({ mailbox }, lookup)) ?? []) rowids.add(id);
     }
     return [...rowids].toSorted((a, b) => a - b);
   }
 
-  /** Resolve account/mailbox filters down to the index rowids they cover. */
-  async #targetMailboxRowids(opts: {
-    account?: string | undefined;
-    mailbox?: string | undefined;
-  }): Promise<number[] | undefined> {
+  /**
+   * Resolve account/mailbox filters down to the index rowids they cover.
+   * `given` is the caller's mailbox lookup, when it already built one for this
+   * request, so the index's mailbox table is not read and resolved twice.
+   */
+  async #targetMailboxRowids(
+    opts: {
+      account?: string | undefined;
+      mailbox?: string | undefined;
+    },
+    given?: Map<number, MailboxEntry>,
+  ): Promise<number[] | undefined> {
     if (!opts.account && !opts.mailbox) {
       if (!this.mailboxes.restricted) return undefined;
       // With an allowlist, "no scope" means the admitted accounts, in SQL.
@@ -732,7 +777,7 @@ export class AppleMailClient {
       }
       return rowids;
     }
-    const lookup = await this.mailboxLookup();
+    const lookup = given ?? (await this.mailboxLookup());
     const account = opts.account ? await this.mailboxes.resolveAccount(opts.account) : null;
     const wanted = opts.mailbox
       ? account
@@ -797,7 +842,10 @@ export class AppleMailClient {
     const index = await this.index();
     if (!index) return null;
 
-    const mailboxRowids = await this.#targetMailboxRowids(opts);
+    // One lookup for the request, read only when something below needs it.
+    const lookup =
+      opts.account || opts.mailbox || field === "mailbox" ? await this.mailboxLookup() : undefined;
+    const mailboxRowids = await this.#targetMailboxRowids(opts, lookup);
     const result = index.groupBy({ ...opts, ...(mailboxRowids ? { mailboxRowids } : {}) }, field);
 
     // The mailbox lane groups on a rowid, which is an internal handle. Resolve
@@ -805,16 +853,13 @@ export class AppleMailClient {
     // then — a rowid that no longer resolves keeps its count rather than
     // vanishing from the totals.
     const groups =
-      field === "mailbox"
-        ? await (async () => {
-            const lookup = await this.mailboxLookup();
-            return result.groups.map((g) => {
-              const entry = g.key === null ? undefined : lookup.get(Number(g.key));
-              return entry
-                ? { ...g, key: entry.mailbox, label: entry.accountUuid }
-                : { ...g, label: g.label ?? null };
-            });
-          })()
+      field === "mailbox" && lookup
+        ? result.groups.map((g) => {
+            const entry = g.key === null ? undefined : lookup.get(Number(g.key));
+            return entry
+              ? { ...g, key: entry.mailbox, label: entry.accountUuid }
+              : { ...g, label: g.label ?? null };
+          })
         : result.groups;
 
     return {
@@ -833,6 +878,8 @@ export class AppleMailClient {
       /** Free text matched against message BODIES. See body-scan.ts. */
       body?: string | undefined;
     },
+    /** Cancels a body scan between two messages; the call then rejects. */
+    { signal }: { signal?: AbortSignal | undefined } = {},
   ): Promise<{
     messages: MessageSummary[];
     source: "index" | "index+body-scan";
@@ -844,8 +891,9 @@ export class AppleMailClient {
     const index = await this.index();
     if (!index) return null;
 
-    const mailboxRowids = await this.#targetMailboxRowids(opts);
     const lookup = await this.mailboxLookup();
+    const byUrl = this.#byUrl(lookup);
+    const mailboxRowids = await this.#targetMailboxRowids(opts, lookup);
     const scoped = { ...opts, ...(mailboxRowids ? { mailboxRowids } : {}) };
 
     const common = {
@@ -859,7 +907,7 @@ export class AppleMailClient {
       const rows = index.search(scoped);
       return {
         messages: rows
-          .map((r) => this.#rowToSummary(r, lookup))
+          .map((r) => this.#rowToSummary(r, byUrl))
           .filter((m): m is MessageSummary => m !== null),
         source: "index" as const,
         ...common,
@@ -878,7 +926,6 @@ export class AppleMailClient {
     const bound = this.config.bodyScanMax;
     const candidateRows = index.search({ ...scoped, limit: bound + 1, offset: 0 });
 
-    const byUrl = new Map([...lookup.values()].map((e) => [e.url, e]));
     const accounts = await this.mailboxes.accounts();
     const dirOf = new Map(accounts.map((a) => [a.id, a.directory]));
     const placeOf = new Map<number, { accountUuid: string; mailbox: string }>();
@@ -887,11 +934,15 @@ export class AppleMailClient {
       if (entry) placeOf.set(row.rowid, entry);
     }
 
-    const outcome = scanBodies({
+    // One per scan: candidates share a handful of mailboxes, so their
+    // directory listings and walks are done once rather than per message.
+    const lookupCache = createEmlxLookupCache();
+    const outcome = await scanBodies({
       candidates: candidateRows.map((r) => r.rowid),
       term: opts.body,
       bound,
       maxBytes: this.config.bodyScanBytes,
+      signal,
       locate: (rowid) => {
         const place = placeOf.get(rowid);
         const directory = place ? dirOf.get(place.accountUuid) : null;
@@ -901,6 +952,7 @@ export class AppleMailClient {
             accountDirectory: directory,
             mailbox: place.mailbox,
             rowid,
+            cache: lookupCache,
           });
           return found.found ? found.path : null;
         } catch {
@@ -931,7 +983,7 @@ export class AppleMailClient {
 
     return {
       messages: paged
-        .map((r) => this.#rowToSummary(r, lookup))
+        .map((r) => this.#rowToSummary(r, byUrl))
         .filter((m): m is MessageSummary => m !== null),
       source: "index+body-scan" as const,
       ...common,
@@ -948,23 +1000,35 @@ export class AppleMailClient {
   }
 
   async threadOf(ref: string, limit: number): Promise<MessageSummary[] | null> {
+    const decoded = decodeRef(ref);
+    await this.#admitRefs([decoded]);
     const index = await this.index();
     if (!index) return null;
-    const decoded = decodeRef(ref);
-    const conversationId = index.conversationOf(decoded.id);
+    // The thread is found by row id alone, which no account scopes: with an
+    // allowlist, the row itself must live in an admitted account too.
+    let conversationId: number | null;
+    if (this.mailboxes.restricted) {
+      const row = index.byRowid(decoded.id);
+      if (!row) return [];
+      if (!(await this.mailboxes.admitsIndexUrl(row.mailboxUrl))) {
+        throw new PreconditionError(
+          `Message ref "${ref}" names a message outside the accounts APPLE_MAIL_ACCOUNTS admits.`,
+        );
+      }
+      conversationId = row.conversationId;
+    } else {
+      conversationId = index.conversationOf(decoded.id);
+    }
     if (conversationId === null) return [];
-    const lookup = await this.mailboxLookup();
+    const byUrl = this.#byUrl(await this.mailboxLookup());
     return index
       .thread(conversationId, limit)
-      .map((r) => this.#rowToSummary(r, lookup))
+      .map((r) => this.#rowToSummary(r, byUrl))
       .filter((m): m is MessageSummary => m !== null);
   }
 
-  #rowToSummary(
-    row: MessageRow,
-    lookup: Map<number, { accountUuid: string; mailbox: string; url: string }>,
-  ): MessageSummary | null {
-    const entry = [...lookup.values()].find((e) => e.url === row.mailboxUrl);
+  #rowToSummary(row: MessageRow, byUrl: Map<string, MailboxEntry>): MessageSummary | null {
+    const entry = byUrl.get(row.mailboxUrl);
     if (!entry) return null;
     return {
       ...this.#summaryFields(row),
@@ -1043,6 +1107,7 @@ export class AppleMailClient {
     opts: { maxBodyBytes?: number } = {},
   ): Promise<{ parsed: ParsedMessage; source: "emlx" } | { parsed: null; fallbackReason: string }> {
     const decoded = decodeRef(ref);
+    await this.#admitRefs([decoded]);
     const located = await this.#lookupMessageFile(decoded);
     if (!located.found) return { parsed: null, fallbackReason: located.explain };
     const parsed = readEmlx(located.path, {
@@ -1069,6 +1134,9 @@ export class AppleMailClient {
   async #indexSummary(ref: MessageRef): Promise<MessageSummary | null> {
     const row = (await this.index())?.byRowid(ref.id);
     if (!row) return null;
+    if (this.mailboxes.restricted && !(await this.mailboxes.admitsIndexUrl(row.mailboxUrl))) {
+      return null;
+    }
     return { ...this.#summaryFields(row), ref: encodeRef(ref) };
   }
 
@@ -1082,6 +1150,7 @@ export class AppleMailClient {
     }
   > {
     const decoded = decodeRef(ref);
+    await this.#admitRefs([decoded]);
     const located = await this.#lookupMessageFile(decoded);
     if (located.found) {
       return { ...readEmlxSource(located.path, opts), via: "emlx" };
@@ -1367,6 +1436,7 @@ export class AppleMailClient {
     // with no encoded word in it, which is every plain one, passes unchanged.
     const filename = decodeEncodedWords(requested);
     const decoded = decodeRef(ref);
+    await this.#admitRefs([decoded]);
     const located = await this.#lookupMessageFile(decoded);
     if (!located.found) {
       throw new PreconditionError(
@@ -1557,7 +1627,9 @@ export class AppleMailClient {
     refs: string[],
     flags: { read?: boolean; flagged?: boolean; flagIndex?: number; junk?: boolean },
   ): Promise<{ changed: number; failed: number; unknown?: number; results: unknown[] }> {
-    const groups = groupRefsByMailbox(refs.map((r) => decodeRef(r)));
+    const decoded = refs.map((r) => decodeRef(r));
+    await this.#admitRefs(decoded);
+    const groups = groupRefsByMailbox(decoded);
     const { rows, unknown } = await settleGroups(groups.values(), refsOfGroup, async (group) => {
       const first = group[0];
       if (!first) return [];
@@ -1592,10 +1664,12 @@ export class AppleMailClient {
     destination: string;
     results: unknown[];
   }> {
+    const decoded = refs.map((r) => decodeRef(r));
+    await this.#admitRefs(decoded);
     const destAccount = opts.destinationAccount
       ? await this.mailboxes.resolveAccount(opts.destinationAccount)
       : null;
-    const groups = groupRefsByMailbox(refs.map((r) => decodeRef(r)));
+    const groups = groupRefsByMailbox(decoded);
     let destination = opts.destinationMailbox;
 
     const { rows, unknown } = await settleGroups(groups.values(), refsOfGroup, async (group) => {
@@ -1655,7 +1729,9 @@ export class AppleMailClient {
     movedToTrash: boolean | null;
     results: unknown[];
   }> {
-    const groups = groupRefsByMailbox(refs.map((r) => decodeRef(r)));
+    const decoded = refs.map((r) => decodeRef(r));
+    await this.#admitRefs(decoded);
+    const groups = groupRefsByMailbox(decoded);
     let movedToTrash: boolean | null = null;
 
     const { rows, unknown } = await settleGroups(groups.values(), refsOfGroup, async (group) => {
@@ -1833,6 +1909,7 @@ export class AppleMailClient {
       return nativeOnlyRefusal("Editing by find and replace");
 
     const decoded = decodeRef(target.ref);
+    await this.#admitRefs([decoded]);
     const decodedTarget = {
       accountUuid: decoded.accountUuid,
       mailbox: decoded.mailbox,
@@ -2252,6 +2329,7 @@ export class AppleMailClient {
   ): Promise<unknown> {
     const attachments = this.#resolveAttachments(opts.attachments, opts.sendNow);
     const decoded = decodeRef(ref);
+    await this.#admitRefs([decoded]);
     const params = {
       accountUuid: decoded.accountUuid,
       mailbox: decoded.mailbox,
