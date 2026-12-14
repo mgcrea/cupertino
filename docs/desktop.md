@@ -68,11 +68,11 @@ Run `make desktop-check`, then `apps/apple/.build/desktop-check --benchmark com.
 from a process with Accessibility access and a Finder window open. The benchmark discards one
 warmup per mode. It prints counts and times without logging window contents.
 
-| Finder workload | Original (0ecc2f2a) | Batched |
-| --- | ---: | ---: |
-| Missing identifier | 2247 ms | 665 ms |
-| Interactive tree | 2675 ms | 890 ms |
-| All elements | 3769 ms | 1051 ms |
+| Finder workload    | Original (0ecc2f2a) | Batched |
+| ------------------ | ------------------: | ------: |
+| Missing identifier |             2247 ms |  665 ms |
+| Interactive tree   |             2675 ms |  890 ms |
+| All elements       |             3769 ms | 1051 ms |
 
 These are median wall times for five whole walks per mode, including window discovery and
 excluding response rendering. The builds ran sequentially against a live tree of 1137–1141
