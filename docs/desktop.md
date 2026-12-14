@@ -58,6 +58,27 @@ A per-node figure is not comparable to 33.6 ms and quietly rewards a walker that
 walker spends six round trips a node; the same walk reported per node reads 7.4 ms and looks like a
 failure. Per round trip it is 1.2 ms. **Any future measurement here must state which it is.**
 
+### Batched desktop traversal, 2026-12-14
+
+The production walker now batches role, identifier, title, description and (below the depth
+limit) children. It asks for actions separately and batches remaining attributes on retained
+nodes. The six-call figure above describes the original probe.
+
+Run `make desktop-check`, then `apps/apple/.build/desktop-check --benchmark com.apple.finder`
+from a process with Accessibility access and a Finder window open. The benchmark discards one
+warmup per mode. It prints counts and times without logging window contents.
+
+| Finder workload | Original (0ecc2f2a) | Batched |
+| --- | ---: | ---: |
+| Missing identifier | 2247 ms | 665 ms |
+| Interactive tree | 2675 ms | 890 ms |
+| All elements | 3769 ms | 1051 ms |
+
+These are median wall times for five whole walks per mode, including window discovery and
+excluding response rendering. The builds ran sequentially against a live tree of 1137–1141
+nodes. Both found 249 interactive elements. The byte limit allowed 142 and 141 of those
+elements respectively. Other apps may have different AX implementations and costs.
+
 ### The Maps card is the like-for-like comparison
 
 `docs/maps.md` priced a place card at **~14 s** through System Events. Staged the same way — the
@@ -1269,7 +1290,7 @@ that for `AXTextField`, `AXTextArea` and `AXComboBox`, and answers `focused`.
 **`wait_for` re-reads; notifications only wake it early.** A wait that slept until notified would
 never wake on a SwiftUI app. So the loop walks every 0.25 s, with the match inside the walk as
 `find_elements` has it, and an `AXObserver` on the waiting thread's run loop ends the sleep early
-when an AppKit app posts. Walks are at least 0.1 s apart however often the app posts. `absent` holds
+when an AppKit app posts. The observer is installed only after the first miss. Walks are at least 0.1 s apart however often the app posts. `absent` holds
 only on a walk not cut short by its node or time bound, because a truncated walk that found
 nothing has not shown absence. The call registers with `InProcessCalls`, so Esc ends it at the next
 re-check.
@@ -1277,7 +1298,10 @@ re-check.
 **A `match` in a `run` step goes through the same loop**, with `waitMs` (2 s by default) for the
 element to appear, so a step finds the item of a menu the step before opened: open menus already
 lead every walk. Several matches are a refusal unless `index` picks one, because pressing the first
-of two is a wrong press half the time with nothing saying so.
+of two is a wrong press half the time with nothing saying so. A lone match also fails if
+time or node limits interrupted the search. An explicit index allows the walk to stop once
+it reaches that match. Cancellation is checked between steps, during fixed waits and after
+resolving a match.
 
 **A dead app is checked before every handle verb**, in `resolveEntry`: two system calls. The answer
 names the newest `<executable>-<date>.ips` from the last ten minutes, and says when there is none

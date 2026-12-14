@@ -892,6 +892,25 @@ nonisolated enum DesktopServer {
     coordinateSpace: String = "screen points, top-left origin",
     extra: [String: Any] = [:]
   ) -> [String: Any] {
+    encodeTree(tree, render: render, coordinateSpace: coordinateSpace, extra: extra).body
+  }
+
+  // Reuse the exact serialization checked against maxBytes.
+  private static func treeReply(
+    _ id: Any?, _ tree: AccessibilityDriver.Tree, extra: [String: Any] = [:], failed: Bool = false
+  ) -> String {
+    let text = encodeTree(tree, extra: extra).text
+    var reply: [String: Any] = ["content": [["type": "text", "text": text]]]
+    if failed { reply["isError"] = true }
+    return result(id, reply)
+  }
+
+  private static func encodeTree(
+    _ tree: AccessibilityDriver.Tree,
+    render: ((AccessibilityDriver.Element) -> [String: Any])? = nil,
+    coordinateSpace: String = "screen points, top-left origin",
+    extra: [String: Any] = [:]
+  ) -> (body: [String: Any], text: String) {
     let answering = tree.elements
 
     func compose(_ kept: [[String: Any]]) -> [String: Any] {
@@ -964,11 +983,13 @@ nonisolated enum DesktopServer {
     // change length with the count — so the text actually sent has the last
     // word. That is one more serialisation when the estimate held.
     var body = compose(kept)
-    while !kept.isEmpty, InProcessRPC.jsonText(body).utf8.count > maxBytes {
+    var text = InProcessRPC.jsonText(body)
+    while !kept.isEmpty, text.utf8.count > maxBytes {
       kept.removeLast()
       body = compose(kept)
+      text = InProcessRPC.jsonText(body)
     }
-    return body
+    return (body, text)
   }
 
   private static func call(
@@ -1023,6 +1044,15 @@ nonisolated enum DesktopServer {
       } catch {
         return failed(id, error)
       }
+      // The reach, read here before the driver is reached. The driver asks for
+      // the Accessibility grant before it reads the reach, so without a grant an
+      // application out of reach was refused for the grant: true, but it sent
+      // people to System Settings for something no grant allows, and the answer
+      // depended on the machine. The driver keeps both of its checks in their
+      // order, so this only ever refuses sooner, never admits more.
+      if let bundleId = args["bundleId"] as? String, !scope.admits(bundleId) {
+        return failed(id, AccessibilityDriver.Failure.outOfScope(bundleId))
+      }
     }
 
     do {
@@ -1075,7 +1105,7 @@ nonisolated enum DesktopServer {
         let tree = try AccessibilityDriver.tree(
           bundleId: bundleId, pid: pinnedPid(args), windowIndex: args["window"] as? Int,
           detail: detail(args), bounds: bounds(args), scope: scope)
-        return ok(id, treeBody(tree))
+        return treeReply(id, tree)
 
       case "apple_desktop_expand":
         guard let handle = args["handle"] as? String else {
@@ -1083,7 +1113,7 @@ nonisolated enum DesktopServer {
         }
         let tree = try AccessibilityDriver.expand(
           handle: handle, detail: detail(args), bounds: bounds(args), scope: scope)
-        return ok(id, treeBody(tree))
+        return treeReply(id, tree)
 
       case "apple_desktop_find_elements":
         guard let bundleId = args["bundleId"] as? String else {
@@ -1106,7 +1136,7 @@ nonisolated enum DesktopServer {
           bundleId: bundleId, pid: pinnedPid(args), windowIndex: args["window"] as? Int,
           detail: .all, bounds: bounds(args), scope: scope,
           match: matcher.accepts, readValue: matcher.value != nil)
-        return ok(id, treeBody(tree))
+        return treeReply(id, tree)
 
       case "apple_desktop_wait_for":
         guard let bundleId = args["bundleId"] as? String else {
@@ -1139,7 +1169,7 @@ nonisolated enum DesktopServer {
           "walks": outcome.walks,
           "waitedSeconds": (outcome.seconds * 100).rounded() / 100,
         ]
-        if outcome.satisfied { return ok(id, treeBody(outcome.tree, extra: extra)) }
+        if outcome.satisfied { return treeReply(id, outcome.tree, extra: extra) }
         if let lastError = outcome.lastError { extra["lastError"] = lastError }
         extra["note"] =
           outcome.cancelled
@@ -1150,7 +1180,7 @@ nonisolated enum DesktopServer {
               ? "The last read found nothing but was cut short by its bounds, so absence is not "
                 + "shown. Narrow it with 'window', or raise budgetSeconds or maxNodes."
               : "Still there after \(timeoutMs) ms: 'elements' is what the last read found."
-        return failure(id, body: treeBody(outcome.tree, extra: extra))
+        return treeReply(id, outcome.tree, extra: extra, failed: true)
 
       case "apple_desktop_user_activity":
         // Not gated on `isTrusted`: this is CoreGraphics rather than
@@ -2274,9 +2304,9 @@ nonisolated enum DesktopServer {
       bundleId: bundleId, pid: pinnedPid(step), windowIndex: spec["window"] as? Int,
       matcher: matching(spec),
       state: .present, timeout: Double(waitMs) / 1000, bounds: AccessibilityDriver.Bounds(),
-      scope: scope, cancelled: { isCancelled })
+      scope: scope, cancelled: { isCancelled }, matchIndex: step["index"] as? Int)
     let found = outcome.tree.elements
-    guard !found.isEmpty else {
+    guard outcome.satisfied, !found.isEmpty else {
       throw AccessibilityDriver.Failure.refused(
         outcome.cancelled
           ? "Called off while looking for \(InProcessRPC.jsonText(spec))."
@@ -2284,14 +2314,21 @@ nonisolated enum DesktopServer {
             + (outcome.tree.stoppedBy.map { ", and the read was cut short by \($0)" } ?? "")
             + ".")
     }
-    if let index = step["index"] as? Int {
-      guard index < found.count else {
-        throw AccessibilityDriver.Failure.refused(
-          "'index' \(index) is past the \(found.count) elements that matched.")
-      }
-      return found[index].handle
-    }
-    guard found.count == 1 else {
+    switch pickMatch(
+      count: found.count, index: step["index"] as? Int, stoppedBy: outcome.tree.stoppedBy)
+    {
+    case .element(let picked):
+      return found[picked].handle
+    case .pastEnd:
+      throw AccessibilityDriver.Failure.refused(
+        "'index' \(step["index"] as? Int ?? 0) is past the \(found.count) elements that matched.")
+    case .cutShort(let bound):
+      throw AccessibilityDriver.Failure.refused(
+        "One element matched \(InProcessRPC.jsonText(spec)), but the read was cut short by "
+          + "\(bound) before it had seen the whole window, so others it never reached may match "
+          + "too, and nothing was done. Narrow 'match' with 'window', or say this is the one "
+          + "with 'index': 0.")
+    case .ambiguous:
       let listed = found.prefix(10).map { element -> [String: Any] in
         var summary = element.json
         summary.removeValue(forKey: "rect")
@@ -2302,8 +2339,47 @@ nonisolated enum DesktopServer {
         "\(found.count) elements matched \(InProcessRPC.jsonText(spec)); narrow 'match' or pick "
           + "one with 'index'. The first of them: \(InProcessRPC.jsonText(["elements": listed])).")
     }
-    return found[0].handle
   }
+
+  /// Which of a match's elements a step acts on, or why none.
+  enum MatchPick: Equatable {
+    case element(Int)
+    case pastEnd
+    case ambiguous
+    /// One element matched, but the walk stopped at its node or time bound, so
+    /// it is the only match SEEN, not the only one there.
+    case cutShort(String)
+  }
+
+  /// The choice `resolveMatch` makes of `count` (at least one) matches.
+  ///
+  /// **A lone match is unique only on a whole read.** `waitFor` answers
+  /// `present` on the first walk that finds anything, cut short or not, so one
+  /// element from a walk that stopped at `nodes(…)` or `seconds(…)` may be the
+  /// first of two "Delete" buttons. Acting on it would be the wrong press the
+  /// ambiguity refusal exists to stop, with nothing to say so. The depth cap is
+  /// not a truncation here, as it is not anywhere else (see `waitFor`). An
+  /// explicit `index` still picks: the walk keeps tree order, so the element
+  /// at an index of a cut-short walk is the one at that index of a whole one.
+  static func pickMatch(count: Int, index: Int?, stoppedBy: String?) -> MatchPick {
+    if let index { return index < count ? .element(index) : .pastEnd }
+    guard count == 1 else { return .ambiguous }
+    if let stoppedBy, !stoppedBy.hasPrefix("depth") { return .cutShort(stoppedBy) }
+    return .element(0)
+  }
+
+  /// Sleeps `seconds` in short slices, answering false as soon as the call is
+  /// called off, so a cancelled run does not sit out its wait before stopping.
+  static func sleepUnlessCancelled(_ seconds: TimeInterval) -> Bool {
+    let deadline = Date().addingTimeInterval(seconds)
+    while true {
+      if isCancelled { return false }
+      let left = deadline.timeIntervalSinceNow
+      if left <= 0 { return true }
+      Thread.sleep(forTimeInterval: min(cancelRecheck, left))
+    }
+  }
+  static let cancelRecheck: TimeInterval = 0.05
 
   /// Check every step, then run them in order through `call`, stopping at the
   /// first failure.
@@ -2318,9 +2394,17 @@ nonisolated enum DesktopServer {
   /// failure is only half a promise on its own: a missing argument in step 5
   /// would otherwise leave steps 1 to 4 done, which for a form is a form half
   /// filled in by the time the caller hears about it.
-  private static func run(
+  ///
+  /// **Called off between steps, not only inside a wait.** Esc raises the flag
+  /// `cancellable` installs; the run reads it before every step, through a
+  /// `wait` step's sleep, and again once a `match` is resolved, since the
+  /// resolution may have waited seconds for its element. A run called off
+  /// stops where it is and posts nothing more. `resolve` is a seam for the
+  /// check script, which has no Accessibility grant to resolve with.
+  static func run(
     _ args: [String: Any], id: Any?, surface: Surface, writesAllowed: Bool,
-    scope: AccessibilityDriver.Scope
+    scope: AccessibilityDriver.Scope,
+    resolve: (([String: Any]) throws -> String)? = nil
   ) -> String {
     guard let steps = args["steps"] as? [[String: Any]], !steps.isEmpty else {
       return failure(
@@ -2452,13 +2536,6 @@ nonisolated enum DesktopServer {
     for (index, step) in steps.enumerated() {
       let number = index + 1
       let tool = step["tool"] as? String ?? ""
-      if tool == "wait" {
-        let ms = step["ms"] as? Int ?? 0
-        if ms > 0 { Thread.sleep(forTimeInterval: Double(ms) / 1000) }
-        DrivingSession.touch()
-        results.append(["step": number, "tool": tool, "waitedMs": ms])
-        continue
-      }
       func stopped(_ error: String) -> String {
         failure(
           id,
@@ -2473,14 +2550,30 @@ nonisolated enum DesktopServer {
               + "again.",
           ])
       }
+      if isCancelled {
+        return stopped("Called off before step \(number) ran.")
+      }
+      if tool == "wait" {
+        let ms = step["ms"] as? Int ?? 0
+        guard sleepUnlessCancelled(Double(ms) / 1000) else {
+          return stopped("Called off during step \(number)'s wait.")
+        }
+        DrivingSession.touch()
+        results.append(["step": number, "tool": tool, "waitedMs": ms])
+        continue
+      }
       var arguments = step
       arguments.removeValue(forKey: "tool")
       var resolved: String?
       if step["match"] != nil {
         do {
-          resolved = try resolveMatch(step, scope: scope)
+          resolved = try resolve.map { try $0(step) } ?? resolveMatch(step, scope: scope)
         } catch {
           return stopped(error.localizedDescription)
+        }
+        guard !isCancelled else {
+          return stopped(
+            "Called off once step \(number) had found its element, before it acted on it.")
         }
         DrivingSession.touch()
         arguments["handle"] = resolved

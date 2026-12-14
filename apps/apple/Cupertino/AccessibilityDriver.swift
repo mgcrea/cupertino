@@ -370,10 +370,48 @@ nonisolated enum AccessibilityDriver {
     return value
   }
 
-  private static func string(_ el: AXUIElement, _ key: String) -> String? {
-    guard let text = copy(el, key) as? String else { return nil }
+  /// Several attributes in one round trip, through
+  /// `AXUIElementCopyMultipleAttributeValues`: always one entry per key, in
+  /// order, nil wherever `copy` would have answered nil.
+  ///
+  /// The batch answers an attribute it could not read with an `AXValue` of
+  /// type `.axError` in its slot rather than failing the call, so each slot is
+  /// unboxed: a missing or unsupported attribute is nil, as a single read
+  /// would be, and only `.notImplemented` / `.cannotComplete` — the two a
+  /// single read might still answer — are asked again alone. A call that fails
+  /// as a whole (an application that does not implement the batch, a short or
+  /// malformed answer) falls back to one read per key, except for a dead
+  /// element, which every single read would also find dead.
+  private static func values(_ el: AXUIElement, _ keys: [String]) -> [AnyObject?] {
+    guard keys.count > 1 else { return keys.map { copy(el, $0) } }
+    var raw: CFArray?
+    let err = AXUIElementCopyMultipleAttributeValues(el, keys as CFArray, [], &raw)
+    if err == .invalidUIElement { return keys.map { _ in nil } }
+    guard err == .success, let answered = raw as? [AnyObject], answered.count == keys.count
+    else { return keys.map { copy(el, $0) } }
+    return zip(keys, answered).map { key, value -> AnyObject? in
+      if value is NSNull { return nil }
+      guard CFGetTypeID(value) == AXValueGetTypeID() else { return value }
+      let boxed = value as! AXValue
+      guard AXValueGetType(boxed) == .axError else { return value }
+      var slotError = AXError.success
+      guard AXValueGetValue(boxed, .axError, &slotError) else { return nil }
+      switch slotError {
+      case .notImplemented, .cannotComplete: return copy(el, key)
+      default: return nil
+      }
+    }
+  }
+
+  /// A string attribute as the tree reports it: trimmed, and nil when empty.
+  private static func text(_ raw: AnyObject?) -> String? {
+    guard let text = raw as? String else { return nil }
     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
     return trimmed.isEmpty ? nil : trimmed
+  }
+
+  private static func string(_ el: AXUIElement, _ key: String) -> String? {
+    text(copy(el, key))
   }
 
   private static func children(_ el: AXUIElement) -> [AXUIElement] {
@@ -513,15 +551,22 @@ nonisolated enum AccessibilityDriver {
   /// from `NSScreen` arithmetic does — puts every synthetic click on the wrong
   /// half of the screen while every number still looks plausible.
   private static func frame(_ el: AXUIElement) -> [Double]? {
-    guard let posValue = copy(el, kAXPositionAttribute as String),
-      let sizeValue = copy(el, kAXSizeAttribute as String)
+    let read = values(el, [kAXPositionAttribute as String, kAXSizeAttribute as String])
+    return frame(position: read[0], size: read[1])
+  }
+
+  /// The frame from an `AXPosition` and an `AXSize` already read, by `frame(_:)`
+  /// or as part of a larger batch. Anything other than the two boxes is nil.
+  private static func frame(position: AnyObject?, size: AnyObject?) -> [Double]? {
+    guard let position, let size,
+      CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID()
     else { return nil }
     var point = CGPoint.zero
-    var size = CGSize.zero
-    guard AXValueGetValue(posValue as! AXValue, .cgPoint, &point),
-      AXValueGetValue(sizeValue as! AXValue, .cgSize, &size)
+    var extent = CGSize.zero
+    guard AXValueGetValue(position as! AXValue, .cgPoint, &point),
+      AXValueGetValue(size as! AXValue, .cgSize, &extent)
     else { return nil }
-    return frame(point: point, size: size)
+    return frame(point: point, size: extent)
   }
 
   /// nil for a frame with a NaN or infinite component, the same as an
@@ -800,10 +845,17 @@ nonisolated enum AccessibilityDriver {
   static func windowElements(bundleId: String, pid: pid_t? = nil, scope: Scope) throws
     -> [AXUIElement]
   {
+    try windowSnapshot(bundleId: bundleId, pid: pid, scope: scope).windows
+  }
+
+  private static func windowSnapshot(bundleId: String, pid: pid_t?, scope: Scope) throws
+    -> (pid: pid_t, app: AXUIElement, windows: [AXUIElement])
+  {
     guard isTrusted() else { throw Failure.notTrusted }
     guard inScope(bundleId, scope: scope) else { throw Failure.outOfScope(bundleId) }
     let running = try app(forBundleId: bundleId, pid: pid)
-    let appElement = element(for: Self.pid(of: running))
+    let target = Self.pid(of: running)
+    let appElement = element(for: target)
 
     var raw: AnyObject?
     let err = AXUIElementCopyAttributeValue(
@@ -822,7 +874,7 @@ nonisolated enum AccessibilityDriver {
     guard !list.isEmpty else {
       throw Failure.noWindows(running.localizedName ?? bundleId)
     }
-    return list
+    return (target, appElement, list)
   }
 
   // ─── windows on other Spaces ───────────────────────────────────────────────
@@ -999,8 +1051,18 @@ nonisolated enum AccessibilityDriver {
     case all
   }
 
+  /// A tree belongs to one synchronous request. Only published elements
+  /// consume store entries, even if the walk exceeds the store's capacity.
+  /// Copies of the same element share the handle.
+  final class TreeHandle {
+    private let issue: () -> String
+    init(_ issue: @escaping () -> String) { self.issue = issue }
+    private(set) lazy var value = issue()
+  }
+
   struct Element {
-    let handle: String
+    let reference: TreeHandle
+    var handle: String { reference.value }
     let role: String
     let subrole: String?
     let identifier: String?
@@ -1134,10 +1196,17 @@ nonisolated enum AccessibilityDriver {
 
   static func tree(
     bundleId: String, pid: pid_t? = nil, windowIndex: Int?, detail: Detail, bounds: Bounds,
-    scope: Scope, match: ((Candidate) -> Bool)? = nil, readValue: Bool = false
+    scope: Scope, match: ((Candidate) -> Bool)? = nil, readValue: Bool = false,
+    matchIndex: Int? = nil
   ) throws -> Tree {
-    let all = try windows(bundleId: bundleId, pid: pid, scope: scope)
-    let chosen: [WindowRef]
+    // One clock from here: listing windows and menus spends the same seconds
+    // bound the walk does.
+    let started = Date()
+    // The raw elements, not `windows`: that mints a handle and reads five
+    // attributes per window, none of which the walk uses, and a wait paid it
+    // on every walk.
+    let (owner, appElement, all) = try windowSnapshot(bundleId: bundleId, pid: pid, scope: scope)
+    let chosen: [AXUIElement]
     if let windowIndex {
       guard windowIndex >= 0, windowIndex < all.count else {
         throw Failure.refused(
@@ -1151,13 +1220,11 @@ nonisolated enum AccessibilityDriver {
     // what the next press has to deal with, and it walks first so the byte cap
     // can only cut a window short, never the menu. Skipped where the walk
     // reaches it again from below, or every item would carry two handles.
-    let running = try app(forBundleId: bundleId, pid: pid)
-    let menus = openMenus(
-      pid: Self.pid(of: running), app: element(for: Self.pid(of: running)))
-    let roots = menus + chosen.compactMap { handles.get($0.handle)?.element }
+    let menus = openMenus(pid: owner, app: appElement)
+    let roots = menus + chosen
     let tree = walk(
       roots: roots, detail: detail, bounds: bounds, bundleId: bundleId, match: match,
-      readValue: readValue, skipping: menus)
+      readValue: readValue, skipping: menus, started: started, matchIndex: matchIndex)
     var answer = tree
     answer.menus = menus.count
     return answer
@@ -1172,6 +1239,8 @@ nonisolated enum AccessibilityDriver {
     handle: String, detail: Detail, bounds: Bounds, scope: Scope,
     match: ((Candidate) -> Bool)? = nil
   ) throws -> Tree {
+    // One clock for the children read, the recovery sweep and the walk.
+    let started = Date()
     guard isTrusted() else { throw Failure.notTrusted }
     let owner = handles.get(handle)?.bundleId ?? ""
     let element = try resolve(handle, scope: scope)
@@ -1194,27 +1263,38 @@ nonisolated enum AccessibilityDriver {
       let pressable = actions(element).contains(kAXPressAction as String)
       if sweepWorthy(role: role, rect: rect, pressable: pressable), let rect {
         roots = orphans(
-          of: element, rect: rect, deadline: Date().addingTimeInterval(bounds.seconds))
+          of: element, rect: rect, deadline: started.addingTimeInterval(bounds.seconds))
         recovered = roots.count
       }
     }
     let tree = walk(
       roots: roots, detail: detail, bounds: bounds, bundleId: owner, match: match,
-      rootsRecovered: recovered > 0)
+      rootsRecovered: recovered > 0, started: started)
     return Tree(
       elements: tree.elements, visited: tree.visited, seconds: tree.seconds,
       stoppedBy: tree.stoppedBy, recovered: tree.recovered + recovered)
   }
 
+  /// `started` is when the caller's call began, not the walk: the seconds
+  /// bound covers the caller's own setup (listing windows, open menus, an
+  /// expand's children and recovery) along with the walk, and so does the
+  /// `seconds` it reports.
+  ///
+  /// `matchIndex`, given with `match`, ends the walk once it has kept
+  /// `matchIndex + 1` matches: a caller that takes the match at that index
+  /// has what it needs, and the elements it gets are the first ones a whole
+  /// walk would have kept, in the same order. Not a bound, so `stoppedBy`
+  /// does not name it.
   private static func walk(
     roots: [AXUIElement], detail: Detail, bounds: Bounds, bundleId: String,
     match: ((Candidate) -> Bool)? = nil, readValue: Bool = false, rootsRecovered: Bool = false,
-    skipping skipped: [AXUIElement] = []
+    skipping skipped: [AXUIElement] = [], started: Date = Date(), matchIndex: Int? = nil
   ) -> Tree {
     let skip = Set(skipped.map(ElementKey.init))
     var out: [Element] = []
     var visited = 0
     var stoppedBy: String?
+    var enough = false
     // Kept apart from `stoppedBy` on purpose. The depth cap is reported like
     // the other two bounds, but it must not STOP the walk: the first branch to
     // reach the cap used to set `stoppedBy`, and the guard below then skipped
@@ -1223,11 +1303,10 @@ nonisolated enum AccessibilityDriver {
     // true and useless. Measured on the Simulator's window, 2026-09-07.
     var depthCapped = false
     var recovered = 0
-    let started = Date()
     let deadline = started.addingTimeInterval(bounds.seconds)
 
     func visit(_ el: AXUIElement, depth: Int, recovered viaHitTest: Bool = false) {
-      if stoppedBy != nil { return }
+      if stoppedBy != nil || enough { return }
       if depth > 0, !skip.isEmpty, skip.contains(ElementKey(element: el)) { return }
       if visited >= bounds.nodes {
         stoppedBy = "nodes(\(bounds.nodes))"
@@ -1235,16 +1314,41 @@ nonisolated enum AccessibilityDriver {
       }
       // Checked per node rather than per level: the whole point of a wall-clock
       // bound is that node count does not predict how long a level costs.
-      if Date().timeIntervalSince(started) > bounds.seconds {
+      if Date() > deadline {
         stoppedBy = "seconds(\(bounds.seconds))"
         return
       }
       visited += 1
 
-      let role = string(el, kAXRoleAttribute as String) ?? "AXUnknown"
-      let identifier = string(el, kAXIdentifierAttribute as String)
-      let title = string(el, kAXTitleAttribute as String)
-      let description = string(el, kAXDescriptionAttribute as String)
+      // One round trip for what every node is tested on, and for its children
+      // when the walk will descend: those are read for every visited node
+      // whatever it is, so batching them costs nothing a rejected node did not
+      // already pay. AXValue, AXSubrole and the frame stay out of it — a long
+      // text's value is the costliest attribute there is, and most nodes are
+      // rejected before anything asks for them.
+      let descends = depth < bounds.depth
+      var keys = [
+        kAXRoleAttribute as String, kAXIdentifierAttribute as String,
+        kAXTitleAttribute as String, kAXDescriptionAttribute as String,
+      ]
+      if descends { keys.append(kAXChildrenAttribute as String) }
+      let read = values(el, keys)
+      let role = text(read[0]) ?? "AXUnknown"
+      let identifier = text(read[1])
+      let title = text(read[2])
+      let description = text(read[3])
+      let readChildren: [AXUIElement]? = descends ? ((read[4] as? [AXUIElement]) ?? []) : nil
+
+      // AXSubrole and AXValue are each read at most once per node: whichever of
+      // the match and the kept element asks first reads it, the other reuses it.
+      var subroleRead: String??
+      var valueRead: String??
+      func subrole() -> String? {
+        if let subroleRead { return subroleRead }
+        let fresh = string(el, kAXSubroleAttribute as String)
+        subroleRead = .some(fresh)
+        return fresh
+      }
 
       // docs/maps.md, re-measured across seven apps in docs/desktop.md: ASK WHAT
       // HAS AXPress, NEVER WHAT CALLS ITSELF A BUTTON. A `role == AXButton`
@@ -1271,23 +1375,36 @@ nonisolated enum AccessibilityDriver {
       // `visited` still counts every node, so the walk's own bounds and the
       // `stoppedBy` it reports mean what they did before.
       if keep, let match {
+        if readValue { valueRead = .some(string(el, kAXValueAttribute as String)) }
         keep = match(
           Candidate(
             role: role, identifier: identifier, name: title ?? description, pressable: pressable,
-            value: readValue ? string(el, kAXValueAttribute as String) : nil,
-            subrole: { string(el, kAXSubroleAttribute as String) }))
+            value: valueRead ?? nil,
+            subrole: subrole))
       }
 
       if keep {
-        let rect = frame(el)
+        // The kept node's remaining attributes in one more round trip: the
+        // frame, and the subrole and value unless the match already read them.
+        var more = [kAXPositionAttribute as String, kAXSizeAttribute as String]
+        if subroleRead == nil { more.append(kAXSubroleAttribute as String) }
+        if valueRead == nil { more.append(kAXValueAttribute as String) }
+        let extra = values(el, more)
+        var slot = 2
+        if subroleRead == nil {
+          subroleRead = .some(text(extra[slot]))
+          slot += 1
+        }
+        if valueRead == nil { valueRead = .some(text(extra[slot])) }
+        let rect = frame(position: extra[0], size: extra[1])
         out.append(
           Element(
-            handle: handles.put(el, bundleId: bundleId),
+            reference: TreeHandle { handles.put(el, bundleId: bundleId) },
             role: role,
-            subrole: string(el, kAXSubroleAttribute as String),
+            subrole: subroleRead ?? nil,
             identifier: identifier,
             name: title ?? description,
-            value: string(el, kAXValueAttribute as String),
+            value: valueRead ?? nil,
             rect: rect,
             point: rect.map { [$0[0] + $0[2] / 2, $0[1] + $0[3] / 2] },
             pressable: pressable,
@@ -1297,13 +1414,18 @@ nonisolated enum AccessibilityDriver {
             selectable: selectable))
       }
 
+      if let matchIndex, match != nil, out.count > matchIndex {
+        enough = true
+        return
+      }
+
       if depth >= bounds.depth {
         // Not a stop condition for the whole walk — one deep branch must not
         // truncate its siblings — but the caller still has to know it happened.
         depthCapped = true
         return
       }
-      let next = children(el)
+      let next = readChildren ?? children(el)
       if !next.isEmpty {
         for child in next { visit(child, depth: depth + 1) }
         return
@@ -1322,6 +1444,11 @@ nonisolated enum AccessibilityDriver {
     }
 
     for root in roots { visit(root, depth: 0, recovered: rootsRecovered) }
+    // A hit-test sweep can exhaust the deadline without finding another
+    // child. No subsequent visit would flag that incomplete search.
+    if !enough, stoppedBy == nil, Date() > deadline {
+      stoppedBy = "seconds(\(bounds.seconds))"
+    }
     if stoppedBy == nil, depthCapped { stoppedBy = "depth(\(bounds.depth))" }
     return Tree(
       elements: out, visited: visited, seconds: Date().timeIntervalSince(started),
@@ -1379,17 +1506,27 @@ nonisolated enum AccessibilityDriver {
   /// while it waits does not make the wait ambiguous part way.
   static func waitFor(
     bundleId: String, pid: pid_t? = nil, windowIndex: Int?, matcher: Matcher, state: WaitState,
-    timeout: TimeInterval, bounds: Bounds, scope: Scope, cancelled: () -> Bool = { false }
+    timeout: TimeInterval, bounds: Bounds, scope: Scope, cancelled: () -> Bool = { false },
+    matchIndex: Int? = nil
   ) throws -> WaitOutcome {
+    // The timeout runs from the call, so finding the application spends it too.
+    let started = Date()
+    let deadline = started.addingTimeInterval(timeout)
     guard isTrusted() else { throw Failure.notTrusted }
     guard inScope(bundleId, scope: scope) else { throw Failure.outOfScope(bundleId) }
     let target = Self.pid(of: try app(forBundleId: bundleId, pid: pid))
-    let started = Date()
-    let deadline = started.addingTimeInterval(timeout)
-    let wake = Wake(pid: target)
+    // Attached only after a walk misses: a match already there, the usual case
+    // for a `run` step, then costs no observer and no registrations.
+    var wake: Wake?
     var walks = 0
     var lastError: String?
     var last = Tree(elements: [], visited: 0, seconds: 0, stoppedBy: nil, recovered: 0)
+
+    func outcome(satisfied: Bool, cancelled: Bool, _ tree: Tree) -> WaitOutcome {
+      WaitOutcome(
+        satisfied: satisfied, cancelled: cancelled, tree: tree, walks: walks,
+        seconds: Date().timeIntervalSince(started), lastError: satisfied ? nil : lastError)
+    }
 
     while true {
       if let gone = quitFailure(pid: target, bundleId: bundleId) { throw gone }
@@ -1400,7 +1537,7 @@ nonisolated enum AccessibilityDriver {
         last = try tree(
           bundleId: bundleId, pid: target, windowIndex: windowIndex, detail: .all,
           bounds: walkBounds, scope: scope, match: matcher.accepts,
-          readValue: matcher.value != nil)
+          readValue: matcher.value != nil, matchIndex: matchIndex)
         lastError = nil
       } catch Failure.noWindows {
         last = Tree(elements: [], visited: 0, seconds: 0, stoppedBy: nil, recovered: 0)
@@ -1415,6 +1552,8 @@ nonisolated enum AccessibilityDriver {
       }
       walks += 1
 
+      if cancelled() { return outcome(satisfied: false, cancelled: true, last) }
+
       if lastError == nil {
         let holds: Bool
         switch state {
@@ -1424,22 +1563,21 @@ nonisolated enum AccessibilityDriver {
           holds =
             last.elements.isEmpty && (last.stoppedBy.map { $0.hasPrefix("depth") } ?? true)
         }
-        if holds {
-          return WaitOutcome(
-            satisfied: true, cancelled: false, tree: last, walks: walks,
-            seconds: Date().timeIntervalSince(started), lastError: nil)
-        }
+        if holds { return outcome(satisfied: true, cancelled: false, last) }
       }
 
       let left = deadline.timeIntervalSinceNow
-      if left <= 0 || cancelled() {
-        return WaitOutcome(
-          satisfied: false, cancelled: left > 0, tree: last, walks: walks,
-          seconds: Date().timeIntervalSince(started), lastError: lastError)
-      }
-      wake.sleep(min(waitRecheck, left))
+      if left <= 0 { return outcome(satisfied: false, cancelled: false, last) }
+      if wake == nil { wake = Wake(pid: target) }
+      let remaining = deadline.timeIntervalSinceNow
+      if remaining <= 0 { return outcome(satisfied: false, cancelled: false, last) }
+      wake?.sleep(min(waitRecheck, remaining))
       let gap = waitMinimumGap - Date().timeIntervalSince(walkStarted)
       if gap > 0 { Thread.sleep(forTimeInterval: min(gap, max(0, deadline.timeIntervalSinceNow))) }
+      // Checked again before spending a walk on a caller that has gone.
+      if cancelled() {
+        return outcome(satisfied: false, cancelled: true, last)
+      }
     }
   }
 

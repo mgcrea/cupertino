@@ -122,7 +122,34 @@ struct DesktopCheck {
     "apple_desktop_wait_for",
   ]
 
+  // Explicit opt-in only. Read the same running app before and after a change,
+  // reporting wall time per walk (including setup), never window contents.
+  // apps/apple/.build/desktop-check --benchmark com.apple.finder
+  static func benchmark(_ bundle: String) throws {
+    let miss = AccessibilityDriver.Matcher(identifier: UUID().uuidString)
+    for mode in ["miss", "interactive", "all"] {
+      for sample in 0...5 {
+        let start = ContinuousClock.now
+        let tree = try AccessibilityDriver.tree(
+          bundleId: bundle, windowIndex: nil, detail: mode == "interactive" ? .interactive : .all,
+          bounds: .init(), scope: .any, match: mode == "miss" ? miss.accepts : nil)
+        let walked = ContinuousClock.now
+        let body = DesktopServer.treeBody(tree)
+        let end = ContinuousClock.now
+        if sample == 0 { continue }
+        print(mode, sample, "visited", tree.visited, "matched", tree.elements.count,
+          "returned", body["returned"] ?? 0, "stop", tree.stoppedBy ?? "none",
+          "walk", start.duration(to: walked), "render", walked.duration(to: end))
+      }
+    }
+  }
+
   static func main() {
+    if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--benchmark" {
+      do { try benchmark(CommandLine.arguments[2]) }
+      catch { print(error.localizedDescription); exit(1) }
+      return
+    }
     print("\ndesktop server")
 
     // ─── handshake ──────────────────────────────────────────────────────────
@@ -330,6 +357,24 @@ struct DesktopCheck {
     check(
       "a brokered application is NOT refused when the gate is off",
       !brokered.contains("scoped to those"))
+    // The reach is read before the driver, which asks for the grant first: so
+    // the refusals above and the reach checks below answer the same with or
+    // without Accessibility, and never send anyone to System Settings for an
+    // application no grant would admit.
+    check(
+      "an application out of reach is refused for the reach, not the grant",
+      !scoped.contains("Accessibility is not granted"))
+    // And the reach check is in front of the grant, not instead of it: an
+    // application in reach is still refused for a missing grant.
+    if AccessibilityDriver.isTrusted() {
+      skip(
+        "an application in reach still needs the grant",
+        "this process holds Accessibility, so the grant refusal cannot be seen")
+    } else {
+      check(
+        "an application in reach still needs the grant",
+        brokered.contains("Accessibility is not granted"))
+    }
 
     // A handle minted while the gate was on must not survive it being switched
     // off, or the gate is a suggestion rather than a bound.
@@ -728,6 +773,94 @@ struct DesktopCheck {
           "secondsSinceInput"] != nil
     )
 
+    // ─── run: called off part way ───────────────────────────────────────────
+    //
+    // The flag `cancellable` installs for a client's call, installed here by
+    // hand on this thread, which is the one a run executes on. Every run below
+    // is stopped before it reaches a driving path; the one that resolves a
+    // match does so through the seam, so nothing is read either.
+    func withCancelFlag<T>(_ body: (DesktopServer.CancelFlag) -> T) -> T {
+      let flag = DesktopServer.CancelFlag()
+      Thread.current.threadDictionary[DesktopServer.cancelKey] = flag
+      defer { Thread.current.threadDictionary.removeObject(forKey: DesktopServer.cancelKey) }
+      return body(flag)
+    }
+    func directRun(
+      _ steps: [[String: Any]], resolve: (([String: Any]) throws -> String)? = nil
+    ) -> (String, Bool) {
+      let reply = DesktopServer.run(
+        ["steps": steps], id: 1, surface: surface, writesAllowed: true, scope: .any,
+        resolve: resolve)
+      let result = json(reply)?["result"] as? [String: Any]
+      let text = (result?["content"] as? [[String: Any]])?.first?["text"] as? String ?? ""
+      return (text, result?["isError"] as? Bool ?? false)
+    }
+    let (calledOffText, calledOffFailed) = withCancelFlag { flag in
+      flag.raise()
+      return runText([["tool": "user_activity"], ["tool": "user_activity"]])
+    }
+    let calledOff = json(calledOffText)
+    check(
+      "a run called off before its first step runs none of them",
+      calledOffFailed && calledOff?["completed"] as? Int == 0
+        && (calledOff?["failed"] as? [String: Any])?["step"] as? Int == 1
+        && calledOffText.contains("Called off before step 1"))
+
+    let sleepStarted = Date()
+    let (sleptText, sleptFailed) = withCancelFlag { flag in
+      DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) { flag.raise() }
+      return runText([
+        ["tool": "wait", "ms": DesktopServer.runWaitCeilingMs], ["tool": "user_activity"],
+      ])
+    }
+    let sleptFor = Date().timeIntervalSince(sleepStarted)
+    let slept = json(sleptText)
+    check(
+      "a run called off during a wait stops there rather than sitting the wait out",
+      sleptFailed && sleptFor < Double(DesktopServer.runWaitCeilingMs) / 2000
+        && slept?["completed"] as? Int == 0
+        && (slept?["failed"] as? [String: Any])?["tool"] as? String == "wait"
+        && sleptText.contains("during step 1's wait"))
+    check(
+      "and an uncancelled wait of zero still completes",
+      DesktopServer.sleepUnlessCancelled(0))
+
+    let (resolvedOffText, resolvedOffFailed) = withCancelFlag { flag in
+      directRun(
+        [
+          ["tool": "wait", "ms": 0],
+          [
+            "tool": "get_attribute", "match": ["name": "Send"], "bundleId": "com.example.absent",
+            "attribute": "AXRole",
+          ],
+          ["tool": "user_activity"],
+        ],
+        resolve: { _ in
+          // The wait for the element is where Esc lands in practice.
+          flag.raise()
+          return "e999999"
+        })
+    }
+    let resolvedOff = json(resolvedOffText)
+    check(
+      "a run called off while its step looked for an element does not act on what it found",
+      resolvedOffFailed && (resolvedOff?["results"] as? [[String: Any]])?.count == 1
+        && resolvedOff?["completed"] as? Int == 1
+        && (resolvedOff?["failed"] as? [String: Any])?["step"] as? Int == 2
+        && resolvedOffText.contains("before it acted on it"))
+    let (resolvedText, resolvedFailed) = directRun(
+      [
+        [
+          "tool": "get_attribute", "match": ["name": "Send"], "bundleId": "com.example.absent",
+          "attribute": "AXRole",
+        ]
+      ],
+      resolve: { _ in "e999999" })
+    check(
+      "and one that is not called off goes on to act on it",
+      resolvedFailed && !resolvedText.contains("Called off")
+        && (json(resolvedText)?["failed"] as? [String: Any])?["step"] as? Int == 1)
+
     // ─── match in a step, and wait_for ──────────────────────────────────────
     //
     // Refusals before anything runs, and one run whose match looks in an
@@ -799,6 +932,35 @@ struct DesktopCheck {
       "and an element with no value read does not match one",
       !matcher.accepts(
         .init(role: "AXStaticText", identifier: nil, name: "Code rewind", pressable: false)))
+
+    // A lone match is unique only on a whole read: one element from a walk cut
+    // short by its node or time bound may be the first of two.
+    typealias Pick = DesktopServer.MatchPick
+    check(
+      "a lone match on a whole read is the element",
+      DesktopServer.pickMatch(count: 1, index: nil, stoppedBy: nil) == Pick.element(0))
+    check(
+      "a lone match on a read cut short by its node bound is refused",
+      DesktopServer.pickMatch(count: 1, index: nil, stoppedBy: "nodes(4000)")
+        == Pick.cutShort("nodes(4000)"))
+    check(
+      "and so is one on a read cut short by its time bound",
+      DesktopServer.pickMatch(count: 1, index: nil, stoppedBy: "seconds(2.0)")
+        == Pick.cutShort("seconds(2.0)"))
+    check(
+      "the depth cap is not a truncation, here as everywhere",
+      DesktopServer.pickMatch(count: 1, index: nil, stoppedBy: "depth(40)") == Pick.element(0))
+    check(
+      "an explicit index still picks on a read cut short",
+      DesktopServer.pickMatch(count: 1, index: 0, stoppedBy: "seconds(2.0)") == Pick.element(0))
+    check(
+      "several matches without an index are ambiguous, whole read or not",
+      DesktopServer.pickMatch(count: 2, index: nil, stoppedBy: nil) == Pick.ambiguous
+        && DesktopServer.pickMatch(count: 2, index: nil, stoppedBy: "nodes(4000)")
+          == Pick.ambiguous)
+    check(
+      "an index past the matches is refused",
+      DesktopServer.pickMatch(count: 2, index: 2, stoppedBy: nil) == Pick.pastEnd)
 
     // ─── a write that got no answer ─────────────────────────────────────────
     // A press whose action holds the main thread (a runModal alert) lands and
@@ -1394,15 +1556,15 @@ struct DesktopCheck {
 
     // What the tree says about menus, without opening one.
     let menuElement = AccessibilityDriver.Element(
-      handle: "e1", role: "AXTextField", subrole: nil, identifier: nil, name: nil, value: nil,
+      reference: .init { "e1" }, role: "AXTextField", subrole: nil, identifier: nil, name: nil, value: nil,
       rect: nil, point: nil, pressable: false, depth: 0, showsMenu: true)
     check("an element offering AXShowMenu says so", menuElement.json["showsMenu"] as? Bool == true)
     let plainElement = AccessibilityDriver.Element(
-      handle: "e2", role: "AXButton", subrole: nil, identifier: nil, name: nil, value: nil,
+      reference: .init { "e2" }, role: "AXButton", subrole: nil, identifier: nil, name: nil, value: nil,
       rect: nil, point: nil, pressable: true, depth: 0)
     check("and one that does not carries no key for it", plainElement.json["showsMenu"] == nil)
     let rowElement = AccessibilityDriver.Element(
-      handle: "e3", role: "AXRow", subrole: "AXOutlineRow", identifier: nil, name: nil,
+      reference: .init { "e3" }, role: "AXRow", subrole: "AXOutlineRow", identifier: nil, name: nil,
       value: nil, rect: nil, point: nil, pressable: false, depth: 0, selectable: true)
     check("a row select can choose says so", rowElement.json["selectable"] as? Bool == true)
     check(
@@ -1423,20 +1585,30 @@ struct DesktopCheck {
     // measured on its own, at the top level, and then emitted two levels deep
     // inside `"elements": [ ]`, where every line carries four more spaces: a
     // 40,000 cap emitted 52,130 bytes. Synthetic elements, so nothing is walked.
+    var issued = 0
     let many = (0..<2000).map { i -> AccessibilityDriver.Element in
       let x = Double(100 + (i * 37) % 1400) + 0.5
       let y = Double(80 + (i * 53) % 800) + 0.25
       return AccessibilityDriver.Element(
-        handle: "e\(10000 + i)", role: i % 3 == 0 ? "AXButton" : "AXStaticText",
+        reference: .init {
+          issued += 1
+          return "e\(10000 + i)"
+        }, role: i % 3 == 0 ? "AXButton" : "AXStaticText",
         subrole: i % 5 == 0 ? "AXCloseButton" : nil,
         identifier: i % 2 == 0 ? "toolbar.item.\(i)" : nil, name: "Message from Somebody \(i)",
         value: i % 4 == 0 ? "Value \(i)" : nil, rect: [x, y, 120.5, 22],
         point: [x + 60.25, y + 11], pressable: i % 3 == 0, depth: 3 + i % 6)
     }
+    check("building a large tree spends no handles", issued == 0)
     let capped = DesktopServer.treeBody(
       AccessibilityDriver.Tree(
         elements: many, visited: many.count, seconds: 0.5, stoppedBy: nil, recovered: 0),
       extra: ["screen": ["note": String(repeating: "x", count: 2000)]])
+    let issuedAfterRender = issued
+    check("only the rendered prefix and overflow probe need handles",
+      issued > 0 && issued <= (capped["returned"] as? Int ?? 0) + 1)
+    check("rendered elements reuse their handles",
+      many[0].handle == "e10000" && issued == issuedAfterRender)
     let cappedBytes = InProcessRPC.jsonText(capped).utf8.count
     check(
       "a capped tree's emitted text, extra fields included, is within the cap",
