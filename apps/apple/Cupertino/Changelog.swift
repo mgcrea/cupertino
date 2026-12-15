@@ -220,7 +220,77 @@ nonisolated enum Changelog {
   /// literal, and this one is releases of sections of entries of strings — the
   /// exact shape that turns into a multi-second type-check with no diagnostic.
   // swift-format-ignore
-  static let releases: [Release] = [v1_46_1, v1_46_0, v1_45_1, v1_45_0, v1_44_1]
+  static let releases: [Release] = [v1_47_0, v1_46_1, v1_46_0, v1_45_1, v1_45_0]
+
+  // swift-format-ignore
+  private static let v1_47_0: Release = Release(
+    version: "1.47.0",
+    date: "2026-12-15",
+    sections: [
+      Section(
+        name: "Added",
+        lead: [],
+        entries: [
+          Entry(
+            ordinal: 0,
+            headline: "Help › Check for Updates….",
+            body: [
+              "The Help menu checks for a new Cupertino at once, as Settings › Updates › Check Now does. It is listed while a window is open. Starting a check there asks even when automatic checks are off, and leaves them off.",
+            ]),
+        ]),
+      Section(
+        name: "Changed",
+        lead: [],
+        entries: [
+          Entry(
+            ordinal: 1,
+            headline: "Mail reads one page of a message.",
+            body: [
+              "Getting a message's source used to open the whole file, attachments included, to return one page. It now reads the length and the page you asked for. A page ends on a character boundary, so the pages join back into the message.",
+            ]),
+          Entry(
+            ordinal: 2,
+            headline: "A Mail body search no longer holds the server.",
+            body: [
+              "Scanning message bodies gives way between messages, so other requests are not stuck behind it, and stops when the call is cancelled instead of running the scan to the end.",
+            ]),
+          Entry(
+            ordinal: 3,
+            headline: "Safari notices a page's answer sooner.",
+            body: [
+              "The first looks wait 20 ms, then 40, then 80, and 150 ms from then on. A fast click no longer waits out a flat 150 ms.",
+            ]),
+        ]),
+      Section(
+        name: "Fixed",
+        lead: [],
+        entries: [
+          Entry(
+            ordinal: 4,
+            headline: "A message in an account you excluded is refused.",
+            body: [
+              "With `APPLE_MAIL_ACCOUNTS` set, lists left those accounts out, but opening a message by its ref still asked Mail, because the ref carries the account's id. That ref is refused before Mail is asked anything.",
+            ]),
+          Entry(
+            ordinal: 5,
+            headline: "A long body Mail itself returns is cut on a character.",
+            body: [
+              "The fallback that asks Mail truncated a long body in the middle of a character. It now cuts on a character boundary and marks the cut the same way a body read from the file does.",
+            ]),
+          Entry(
+            ordinal: 6,
+            headline: "A Safari command runs once.",
+            body: [
+              "Two polls arriving together could both be handed the same command and both act on it. The command is renamed aside, and only the poll whose rename succeeds runs it.",
+            ]),
+          Entry(
+            ordinal: 7,
+            headline: "A Safari page is stored once it has loaded.",
+            body: [
+              "A capture was counted as saved the moment it was sent, so a page that had not finished rendering could stay stored as its empty shell and the retry never went out. It is counted only when the store confirms it.",
+            ]),
+        ]),
+    ])
 
   // swift-format-ignore
   private static let v1_46_1: Release = Release(
@@ -334,48 +404,11 @@ nonisolated enum Changelog {
         ]),
     ])
 
-  // swift-format-ignore
-  private static let v1_44_1: Release = Release(
-    version: "1.44.1",
-    date: "2026-11-26",
-    sections: [
-      Section(
-        name: "Fixed",
-        lead: [],
-        entries: [
-          Entry(
-            ordinal: 0,
-            headline: "The five surfaces the app serves itself work over HTTP.",
-            body: [
-              "Desktop, Screen, Shell, Simulator and Sound agree on an earlier MCP revision than the other surfaces, and a client sends that revision back with every request. 1.44.0's HTTP endpoint refused it, so Claude Code, Codex, Cursor and VS Code, once switched to HTTP, showed those five as failed to connect. Clients on the bridge were never affected. After updating, reconnect them (`/mcp` in Claude Code) or restart the client.",
-            ]),
-        ]),
-    ])
-
   /// Work that is written down but not shipped.
   ///
   /// `nil` in any tagged build: CI asserts the CHANGELOG's head section is the
   /// tag's version, so there is no `[Unreleased]` left to emit by then. The
   /// pane shows it in debug builds only, where it is true of what is running.
-  // swift-format-ignore
-  private static let unreleasedRelease: Release = Release(
-    version: "Unreleased",
-    date: "",
-    sections: [
-      Section(
-        name: "Added",
-        lead: [],
-        entries: [
-          Entry(
-            ordinal: 0,
-            headline: "Help › Check for Updates….",
-            body: [
-              "The Help menu checks for a new Cupertino at once, as Settings › Updates › Check Now does.",
-            ]),
-        ]),
-    ])
-
-  // swift-format-ignore
-  static let unreleased: Release? = unreleasedRelease
+  static let unreleased: Release? = nil
   // </generated:changelog>
 }

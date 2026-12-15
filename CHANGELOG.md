@@ -6,18 +6,55 @@ Notable changes to this repository. The format follows
 
 <!-- <generated:version> generated from package.json by `make version` — do not edit by hand -->
 
-Releases are tagged per artifact, and a tag names what it publishes: `mail-v1.46.1`,
-`notes-v1.46.1`, `reminders-v1.46.1`, `core-v1.46.1` for the npm packages, and `app-v1.46.1` for the
+Releases are tagged per artifact, and a tag names what it publishes: `mail-v1.47.0`,
+`notes-v1.47.0`, `reminders-v1.47.0`, `core-v1.47.0` for the npm packages, and `app-v1.47.0` for the
 signed macOS app. GitHub release notes are generated from commits; this file is the curated
 summary.
 <!-- </generated:version> -->
 
-## [Unreleased]
+## [1.47.0] - 2026-12-15
+
+**Mail and Safari answer faster.** Help can check for an update. Reading a Mail message takes the
+page you asked for instead of the whole file, and a message in an account you excluded is refused.
+A Safari page command goes to one tab.
 
 ### Added
 
 - **Help › Check for Updates….** The Help menu checks for a new Cupertino at once, as Settings ›
-  Updates › Check Now does.
+  Updates › Check Now does. It is listed while a window is open. Starting a check there asks even
+  when automatic checks are off, and leaves them off.
+
+### Changed
+
+- **Mail reads one page of a message.** Getting a message's source used to open the whole file,
+  attachments included, to return one page. It now reads the length and the page you asked for. A
+  page ends on a character boundary, so the pages join back into the message.
+- **A Mail body search no longer holds the server.** Scanning message bodies gives way between
+  messages, so other requests are not stuck behind it, and stops when the call is cancelled
+  instead of running the scan to the end.
+- **Safari notices a page's answer sooner.** The first looks wait 20 ms, then 40, then 80, and
+  150 ms from then on. A fast click no longer waits out a flat 150 ms.
+
+### Fixed
+
+- **A message in an account you excluded is refused.** With `APPLE_MAIL_ACCOUNTS` set, lists left
+  those accounts out, but opening a message by its ref still asked Mail, because the ref carries
+  the account's id. That ref is refused before Mail is asked anything.
+- **A long body Mail itself returns is cut on a character.** The fallback that asks Mail truncated
+  a long body in the middle of a character. It now cuts on a character boundary and marks the cut
+  the same way a body read from the file does.
+- **A Safari command runs once.** Two polls arriving together could both be handed the same
+  command and both act on it. The command is renamed aside, and only the poll whose rename
+  succeeds runs it.
+- **A Safari page is stored once it has loaded.** A capture was counted as saved the moment it was
+  sent, so a page that had not finished rendering could stay stored as its empty shell and the
+  retry never went out. It is counted only when the store confirms it.
+
+### Internal
+
+- Mail opens the envelope index once per request and resolves mailboxes once.
+- A Safari capture is cut to what is stored (256 KB of text, 1 MB of HTML) in the page, before it
+  crosses to the extension.
 
 ## [1.46.1] - 2026-12-14
 
@@ -3866,7 +3903,8 @@ from source.
   keeps every unrelated key, leaves a recoverable backup, migrates a legacy `apple-*` entry only
   when this app wrote it, and cannot leave a truncated config or a stray temp file.
 
-[unreleased]: https://github.com/mgcrea/cupertino/compare/app-v1.46.1...HEAD
+[unreleased]: https://github.com/mgcrea/cupertino/compare/app-v1.47.0...HEAD
+[1.47.0]: https://github.com/mgcrea/cupertino/compare/app-v1.46.1...app-v1.47.0
 [1.46.1]: https://github.com/mgcrea/cupertino/compare/app-v1.46.0...app-v1.46.1
 [1.46.0]: https://github.com/mgcrea/cupertino/compare/app-v1.45.1...app-v1.46.0
 [1.45.1]: https://github.com/mgcrea/cupertino/compare/app-v1.45.0...app-v1.45.1
