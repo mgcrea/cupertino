@@ -1363,12 +1363,11 @@ SWIFT_SRC := apps/apple/Cupertino apps/apple/CupertinoBridge apps/apple/Cupertin
 # reports properly, and it is the toolchain the formatter shipped inside that
 # decides how it formats.
 #
-# A LIST, because CI and a developer's Mac are legitimately on different Xcodes:
-# the macos-latest runner is Swift 6.3 while Xcode 27 is 6.4. Both format this
-# tree identically — it was formatted under 6.3 and lints clean under 6.4 with
-# --strict — so both are accepted, and a third, unverified toolchain still fires.
-SWIFT_FORMAT_VERSIONS := 6.3 6.4
-
+# One version since 2026-12-19: CI and a current Mac are both on Swift 6.4 (Xcode 27; the
+# GitHub jobs run on the xcode-27 image, which macos-latest, on Xcode 26 and Swift 6.3, is
+# not). Still a list: add a version only after linting this tree clean under it with
+# `--strict`.
+SWIFT_FORMAT_VERSIONS := 6.4
 # The assertion is fatal in CI and before anything is rewritten. A local lint
 # under an unlisted toolchain only warns: it changes no file, and CI still lints
 # under a listed one. $(1) is `fail` or `warn`.
