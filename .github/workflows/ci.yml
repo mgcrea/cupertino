@@ -123,11 +123,13 @@ jobs:
   # The deploys do not. A matrix is one job to `needs:`, so as a matrix leg this
   # held deploy-website and deploy-api behind the scarcest queue, and behind every
   # Swift check here, none of which the site or the Worker ships. As its own job,
-  # the deploys can name the ubuntu `test` alone. The name is the old leg's, so a
-  # required status check keyed on it keeps matching.
+  # the deploys can name the ubuntu `test` alone. It kept the old leg's name,
+  # "Test on macos-latest", for a required status check keyed on it; main has no
+  # branch protection or ruleset (checked 2026-12-19), so since the move to the
+  # xcode-27 image it names its runner, as the ubuntu job does.
   test-macos:
-    name: Test on macos-latest
-    runs-on: macos-latest
+    name: Test on xcode-27
+    runs-on: xcode-27
     steps:
       - name: Checkout 🛎️
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -728,7 +730,7 @@ jobs:
 
   release-app:
     name: Release Cupertino.app
-    runs-on: macos-latest
+    runs-on: xcode-27
     # Both test jobs, as when they were one matrix, and the revocation check:
     # this is the build that bakes the list in.
     needs: [test, test-macos, revocations]
@@ -799,12 +801,15 @@ jobs:
             echo "::error::Write the entry for what this release changes, commit, and re-tag."
             exit 1
           fi
-      # macOS 26 is the deployment target, so a runner image without that SDK
-      # fails deep inside xcodebuild with nothing pointing at the cause.
+      # The release is built with Xcode 27 and the macOS 27 SDK, the xcode-27
+      # image's default, while macOS 26 stays the deployment target. The app is
+      # written against Swift 6.4, which an older Xcode rejects deep inside
+      # xcodebuild with nothing pointing at the cause, so a runner image without
+      # that SDK stops here.
       - name: Check the SDK 🔍
         run: |
-          xcodebuild -showsdks | grep -E 'macosx2[6-9]' \
-            || { echo "::error::no macOS 26+ SDK on this runner image"; exit 1; }
+          xcodebuild -showsdks | grep -E 'macosx2[7-9]' \
+            || { echo "::error::no macOS 27+ SDK (Xcode 27) on this runner image"; exit 1; }
       - name: Import signing certificate 🔑
         env:
           P12_BASE64: ${{ secrets.DEVELOPER_ID_P12_BASE64 }}
