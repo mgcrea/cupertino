@@ -6,8 +6,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/mgcrea/swift-mcp-kit.git",
       "state" : {
-        "revision" : "05ace01ec7de100ff9ae19ea9457768fa0b88e31",
-        "version" : "1.11.0"
+        "revision" : "218d9b509dca7c047227ef24ca464f118fb12f82",
+        "version" : "1.23.0"
       }
     },
     {

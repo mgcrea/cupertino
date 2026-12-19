@@ -700,7 +700,7 @@
 			repositoryURL = "https://github.com/mgcrea/swift-mcp-kit.git";
 			requirement = {
 				kind = upToNextMinorVersion;
-				minimumVersion = 1.11.0;
+				minimumVersion = 1.23.0;
 			};
 		};
 		0FEEDB0753AAC00000000000 /* XCRemoteSwiftPackageReference "swift-support-kit" */ = {
