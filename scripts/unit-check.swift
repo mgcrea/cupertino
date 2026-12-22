@@ -952,13 +952,13 @@ struct UnitCheck {
       "and not from the middle of a line",
       !VisibleTools.reportsOpening(opening + " later", bundleId: "com.apple.Notes"))
     var reader = VisibleTools.OpeningReader()
-    let cut = opening.index(opening.endIndex, offsetBy: -9)
+    let midLine = opening.index(opening.endIndex, offsetBy: -9)
     check(
       "a line cut between two reads is not read early",
-      !reader.reportsOpening("a\n" + opening[..<cut], bundleId: "com.apple.Notes"))
+      !reader.reportsOpening("a\n" + opening[..<midLine], bundleId: "com.apple.Notes"))
     check(
       "and is read once it is whole",
-      reader.reportsOpening(opening[cut...] + "\nnext", bundleId: "com.apple.Notes"))
+      reader.reportsOpening(opening[midLine...] + "\nnext", bundleId: "com.apple.Notes"))
     check("and only once", !reader.reportsOpening(" line\n", bundleId: "com.apple.Notes"))
 
     print("\nVisible tools: holding the notice while a call is in flight")
