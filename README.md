@@ -484,6 +484,7 @@ is `APPLE_MAIL_`, `APPLE_NOTES_`, `APPLE_REMINDERS_`, `APPLE_CALENDAR_`, `APPLE_
 | `*_ALLOW_WRITES`         | `false`       | register the mutating tools at all                             |
 | `*_EXPOSE_PROMPTS`       | `true`        | register the workflow prompts and `cupertino://` resources     |
 | `*_LAZY_TOOLS`           | `false`       | serve a search tool and a dispatcher instead of the tool list  |
+| `*_OPEN_APP`             | `true`        | Mail, Notes, Reminders: open a closed app when a tool needs it |
 | `*_ACCOUNTS`             | all           | account allowlist (names or UUIDs) — the **read**-side control |
 | `*_ATTACHMENT_DIR`       | `~/Downloads` | the only directory attachments may be written into             |
 | `*_MAX_RESULTS`          | `200`         | cap on any listing                                             |

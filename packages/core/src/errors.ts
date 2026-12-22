@@ -51,14 +51,17 @@ export class TccDeniedError extends AppleAutomationError {
   }
 }
 
-/** The app is not running and the operation refuses to launch it. */
+/**
+ * The app is not running, and was not opened for the call: the server is set
+ * not to, the caller asked `passively`, or opening it failed, which `reason` says.
+ */
 export class AppNotRunningError extends AppleAutomationError {
   override readonly name: string = "AppNotRunningError";
 
-  constructor(surface: SurfaceContext) {
+  constructor(surface: SurfaceContext, reason?: string) {
     super(
-      `${surface.appName} is not running. Read tools do not launch it, because launching it ` +
-        `steals focus and can start a sync. Open ${surface.appName} and retry.`,
+      `${surface.appName} is not running. ${reason ? `${reason} ` : ""}` +
+        `Open ${surface.appName} and retry.`,
     );
   }
 }

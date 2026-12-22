@@ -1,3 +1,5 @@
+import { isPassive, passively } from "@mgcrea/mcp-apple-core";
+
 import { PreconditionError } from "./errors.js";
 import { LIST_ACCOUNTS } from "./jxa/read.js";
 import type { OsascriptRunner } from "./osascript.js";
@@ -49,7 +51,7 @@ export class MailboxMap {
   /** The UUIDs the last read left out, so a ref into one is refused without asking Mail again. */
   #excluded = new Set<string>();
   /** The one read in flight, so concurrent callers share it rather than queue several. */
-  #inflight: Promise<MailAccount[]> | null = null;
+  #inflight: { read: Promise<MailAccount[]>; passive: boolean } | null = null;
 
   constructor(opts: MailboxMapOptions) {
     this.#runner = opts.runner;
@@ -88,13 +90,16 @@ export class MailboxMap {
     if (this.#now() - cached.at >= this.#ttlMs) {
       // A failed refresh keeps the list it would have replaced, and the next
       // call to find it expired tries again.
-      this.#read().catch(() => undefined);
+      passively(() => this.#read()).catch(() => undefined);
     }
     return cached.accounts;
   }
 
   #read(): Promise<MailAccount[]> {
-    this.#inflight ??= this.#runner
+    // A passive read fails on a closed Mail, where this caller may be entitled
+    // to have it opened, so only a passive caller joins one.
+    if (this.#inflight && (!this.#inflight.passive || isPassive())) return this.#inflight.read;
+    const read: Promise<MailAccount[]> = this.#runner
       .run<MailAccount[]>(LIST_ACCOUNTS)
       .then((raw) => {
         const accounts = raw.filter((a) => this.#admits(a));
@@ -103,9 +108,10 @@ export class MailboxMap {
         return accounts;
       })
       .finally(() => {
-        this.#inflight = null;
+        if (this.#inflight?.read === read) this.#inflight = null;
       });
-    return this.#inflight;
+    this.#inflight = { read, passive: isPassive() };
+    return read;
   }
 
   /**

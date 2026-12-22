@@ -56,6 +56,15 @@ export { describeStore, inspectFile, type FileFacts, type StoreFacts } from "./f
 export { ListenLedger, withListenLedger } from "./listens.js";
 export { trimToolListing, withTrimmedListing } from "./listing.js";
 export {
+  createAppOpener,
+  isPassive,
+  OPENED_APP_LOG,
+  passively,
+  type AppOpener,
+  type AppOpenerOptions,
+  type AppState,
+} from "./open-app.js";
+export {
   assertStaticScript,
   createOsascriptRunner,
   mapOsaError,

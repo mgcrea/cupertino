@@ -265,8 +265,10 @@ Things that will bite you, documented so nobody has to rediscover them:
   is a race, not a certainty: probing both modes on a live 437 MB index with a 1 MB `-wal` present
   returned the _same_ `MAX(ROWID)`, because the newest message happened to be checkpointed already.
   `mode=ro` is the default because it removes the question, not because staleness was observed.
-- **Reading a message does not launch Mail.** If Mail is not running, read tools fail cleanly rather
-  than launching it, because launching Mail steals focus and starts a sync.
+- **A closed Mail is opened only when a tool needs it**, with `open -g`, so it stays behind the app
+  in front. The scripts still refuse to be what launches Mail, because an Apple Event does it in
+  front; the runner opens it and runs the script again. Diagnostics and background refreshes never
+  open it. `APPLE_MAIL_OPEN_APP=0` turns this off, and those tools then ask for Mail to be opened.
 
 ## Body search
 

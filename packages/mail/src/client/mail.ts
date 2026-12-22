@@ -13,7 +13,12 @@ import {
 } from "node:fs";
 import { basename, extname, isAbsolute, join, resolve as resolvePath } from "node:path";
 
-import { settleGroups, writeConfinedFile } from "@mgcrea/mcp-apple-core";
+import {
+  createAppOpener,
+  passively,
+  settleGroups,
+  writeConfinedFile,
+} from "@mgcrea/mcp-apple-core";
 
 import type { Config } from "../config.js";
 import { MailAxLane } from "./ax.js";
@@ -272,6 +277,14 @@ export class AppleMailClient {
         timeoutMs: opts.config.osascriptTimeoutMs,
         surface: MAIL_SURFACE,
         logger: opts.logger,
+        openApp: opts.config.openApp
+          ? createAppOpener({
+              bundleId: "com.apple.mail",
+              surface: MAIL_SURFACE,
+              osascriptPath: opts.config.osascriptPath,
+              logger: opts.logger,
+            })
+          : undefined,
       });
     this.mailboxes = new MailboxMap({
       runner: this.runner,
@@ -303,7 +316,9 @@ export class AppleMailClient {
 
     let accountDirectory: string | undefined;
     try {
-      const accounts = await this.accounts();
+      // Only refines a location that is found without it, and every index read
+      // comes through here, so it is not worth opening Mail for.
+      const accounts = await passively(() => this.accounts());
       accountDirectory = accounts.find((a) => a.directory)?.directory ?? undefined;
     } catch (err) {
       this.#logger?.debug?.("locate: could not ask Mail for its account directory", err);
@@ -2245,12 +2260,9 @@ export class AppleMailClient {
   async #savedDrafts(subject: string): Promise<{ ref: string; saved: string | null }[]> {
     if (!subject) return [];
     try {
-      const found = await this.searchMessages({
-        subject,
-        mailbox: "Drafts",
-        limit: 10,
-        offset: 0,
-      });
+      const found = await passively(() =>
+        this.searchMessages({ subject, mailbox: "Drafts", limit: 10, offset: 0 }),
+      );
       return (found?.messages ?? [])
         .filter((m) => m.subject === subject)
         .map((m) => ({ ref: m.ref, saved: m.dateSent ?? m.dateReceived }));

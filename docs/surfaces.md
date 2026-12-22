@@ -427,6 +427,34 @@ never had, so every test passed for as long as collection listing was broken aga
 Capture fixtures with the probe's `--write`; a fixture that agrees with your hypothesis rather than
 with the store tests the hypothesis against itself.
 
+## Opening a closed app
+
+Mail, Notes and Reminders have reads only their app can answer. Every such script gates on the app
+running, because an Apple Event sent to a closed app launches it in front. The gate stays; what
+follows it is in `packages/core/src/open-app.ts`:
+
+- **The runner opens the app and runs the script once more.** `open -g -b`, then a poll of
+  `NSRunningApplication` until it has finished launching, up to 20 s. Only the gate's own answer is
+  run again: it comes before the script's first Apple Event, so nothing has happened. A `-600` from
+  osascript can come from the middle of a write and is never repeated.
+- **`passively` marks work that must not open anything**: diagnostics, Mail's background account
+  refresh, a watch's polls, and lookups that have an answer without the app. It is carried by
+  `AsyncLocalStorage`, so it covers whatever the callback awaits.
+- **An event subscription by mailbox name still refuses while Mail is closed.** Its arguments are
+  parsed on every poll, so opening Mail there would bring back a Mail the person quit.
+  `apple_mail_watch` is asked once, and does open it.
+- **Concurrent calls share one opening, and a failed one is not repeated for 60 s**, per server
+  process.
+- **The card comes from the server's log.** Whether a read opens its app is not in its name, so the
+  server logs `opened-app: <bundle id>` and `VisibleTools.reportsOpening` reads it.
+- **The Simulator surface does its own**, in `SimulatorServer.openHost`, since the app serves it.
+
+`SurfaceSettings.opensApps` is the switch, on when absent. It reaches a node server as
+`APPLE_<SURFACE>_OPEN_APP=0`, only when off.
+
+**Not yet measured live** (2026-12-22): that `open -g` leaves the front app in front for each of the
+three, and how long a cold Mail takes to answer for its accounts once it has finished launching.
+
 ## Still open across all surfaces
 
 - **No history schema fixture captured for Safari.** `packages/safari/src/client/store.ts` is

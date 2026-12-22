@@ -1,4 +1,5 @@
 import {
+  createAppOpener,
   createOsascriptRunner,
   withBusyRetry,
   type Logger,
@@ -243,6 +244,14 @@ export class AppleRemindersClient {
         timeoutMs: opts.config.osascriptTimeoutMs,
         surface: REMINDERS_SURFACE,
         logger: opts.logger,
+        openApp: opts.config.openApp
+          ? createAppOpener({
+              bundleId: "com.apple.reminders",
+              surface: REMINDERS_SURFACE,
+              osascriptPath: opts.config.osascriptPath,
+              logger: opts.logger,
+            })
+          : undefined,
       });
   }
 

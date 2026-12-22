@@ -110,6 +110,9 @@ function folderTree(container, accountId, depth, out) {
  * `allowLaunch` is opt-in per script, and only tools whose whole purpose is to
  * make Notes do something set it. A read that silently launches Notes is a read
  * with a side effect.
+ *
+ * A gate that finds Notes closed is not always the end of the call: the runner may
+ * open Notes behind the app in front and run the script again (core's `open-app.ts`).
  */
 export const script = (body: string, opts: { allowLaunch?: boolean } = {}): string => `
 ${PRELUDE}

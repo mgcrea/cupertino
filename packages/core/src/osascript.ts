@@ -41,6 +41,7 @@ import {
   TccDeniedError,
   type SurfaceContext,
 } from "./errors.js";
+import { isPassive, type AppOpener } from "./open-app.js";
 
 export type Logger = {
   debug?: (...args: unknown[]) => void;
@@ -65,6 +66,11 @@ export type OsascriptRunner = {
    * server). The queue still serialises it, so other calls wait behind it.
    */
   run: <T>(script: string, params?: unknown, call?: { timeoutMs?: number }) => Promise<T>;
+  /**
+   * Open the app and wait for it, for a caller that needs it running before it
+   * has a script to run. False when this runner does not open apps.
+   */
+  open?: () => Promise<boolean>;
 };
 
 /**
@@ -87,7 +93,15 @@ export type OsascriptOptions = {
   surface: SurfaceContext;
   logger?: Logger | undefined;
   exec?: ExecImpl | undefined;
+  /**
+   * How to open the app when a script's liveness gate finds it closed. Absent,
+   * the script's refusal is the answer. See `createAppOpener`.
+   */
+  openApp?: AppOpener | undefined;
 };
+
+/** What a script answered, or that its gate found the app closed and it did nothing. */
+type Attempt<T> = { closed: true } | { closed: false; data: T };
 
 const MAX_BUFFER = 32 * 1024 * 1024;
 
@@ -183,12 +197,11 @@ export const createOsascriptRunner = (opts: OsascriptOptions): OsascriptRunner =
   const enqueue = createQueue();
   const exec = opts.exec ?? defaultExec(opts.surface);
 
-  const run = async <T>(
+  const attempt = async <T>(
     script: string,
     params?: unknown,
     call?: { timeoutMs?: number },
-  ): Promise<T> => {
-    assertStaticScript(script);
+  ): Promise<Attempt<T>> => {
     const args = ["-l", "JavaScript", "-", JSON.stringify(params ?? {})];
     const timeoutMs = call?.timeoutMs ?? opts.timeoutMs;
     const stdout = await enqueue(() => exec(opts.osascriptPath, args, script, timeoutMs));
@@ -207,17 +220,41 @@ export const createOsascriptRunner = (opts: OsascriptOptions): OsascriptRunner =
       // MAIL_NOT_RUNNING predates the generic name and is still emitted by the
       // Mail prelude; both mean the same thing.
       if (code === "APP_NOT_RUNNING" || code === "MAIL_NOT_RUNNING") {
-        throw new AppNotRunningError(opts.surface);
+        return { closed: true };
       }
       if (code === "NOT_AUTHORIZED") throw new TccDeniedError(opts.surface);
       throw new ProtocolError(message, { code, ...rest });
     }
 
     opts.logger?.debug?.("osascript ok");
-    return envelope.data;
+    return { closed: false, data: envelope.data };
   };
 
-  return { run };
+  const run = async <T>(
+    script: string,
+    params?: unknown,
+    call?: { timeoutMs?: number },
+  ): Promise<T> => {
+    assertStaticScript(script);
+    let answer = await attempt<T>(script, params, call);
+    // Only the gate's own answer is run again. It comes before the script's
+    // first Apple Event, so nothing has happened yet; a -600 from osascript can
+    // come from the middle of a write, and repeating that could do it twice.
+    if (answer.closed && opts.openApp && !isPassive()) {
+      await opts.openApp();
+      answer = await attempt<T>(script, params, call);
+    }
+    if (answer.closed) throw new AppNotRunningError(opts.surface);
+    return answer.data;
+  };
+
+  const open = async (): Promise<boolean> => {
+    if (!opts.openApp || isPassive()) return false;
+    await opts.openApp();
+    return true;
+  };
+
+  return { run, open };
 };
 
 /** Retry a busy failure once. Apps return -1712 while mid-sync and succeed moments later. */

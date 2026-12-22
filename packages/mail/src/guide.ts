@@ -77,9 +77,9 @@ messages. Prefer the index; results are labelled with their source.
 - **Reads carry no bodies.** Each message is envelope metadata with a \`ref\`.
   Use \`apple_mail_get_message\` with that ref for the text.
 - **Nothing arrives until Mail runs.** The index only changes while Mail
-  fetches. You can set a watch while Mail is closed, unless you give
-  \`mailboxes\`, which needs Mail to resolve names. If it was not running, the
-  result says so in \`note\`.
+  fetches. You can set a watch while Mail is closed, and the result then says so
+  in \`note\`. Giving \`mailboxes\` needs Mail to resolve names, so Mail is opened
+  in the background for it, or the call refuses where that is switched off.
 - **A move is expected to count as an arrival** (pending the live run). Moving
   or archiving mail from a watched sender into a watched mailbox should show up
   as a new message.

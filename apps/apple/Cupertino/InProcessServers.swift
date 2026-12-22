@@ -76,9 +76,13 @@ nonisolated enum InProcessServers {
   /// off must not be capturable just because the switch lives on a different
   /// pane. A value for the same reason the gates are — a check pins both
   /// answers without touching a preference.
+  ///
+  /// `opensApps` lets Simulator open its host. Off unless passed, so no check
+  /// starts an application on the Mac it runs on.
   static func handle(
     _ line: String, surface: Surface, allowWrites: Bool, gateOn: (String) -> Bool,
     surfaceEnabled: @escaping (Surface) -> Bool,
+    opensApps: Bool = false,
     lentScope: AccessibilityDriver.Scope? = nil, connection: UUID? = nil
   ) -> Reply {
     switch surface.id {
@@ -117,7 +121,8 @@ nonisolated enum InProcessServers {
     // `dispatch-check` rather than assumed.
     case "simulator":
       return reply(
-        SimulatorServer.handle(line, surface: surface, writesAllowed: allowWrites))
+        SimulatorServer.handle(
+          line, surface: surface, writesAllowed: allowWrites, opensApps: opensApps))
     // No write flag and no gate: running a script is the only thing it does, so the surface
     // switch, which the host enforces, is the gate. It needs the connection, because a session
     // approval, a cooldown and a cancel all belong to the one a request came in on.

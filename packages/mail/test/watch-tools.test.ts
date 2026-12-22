@@ -388,3 +388,43 @@ describe("apple_mail_unwatch", () => {
     expect(again).toEqual({ removed: false });
   });
 });
+
+describe("a watch by mailbox name while Mail is closed", () => {
+  const closedMail = () => {
+    let up = false;
+    const open = vi.fn(async () => (up = true));
+    return { open, osascript: { ...runner(() => up), open }, isMailRunning: async () => up };
+  };
+  const watch = async (args: Record<string, unknown>, mail = closedMail()) => {
+    const { client } = await connect(ON, mail);
+    const r = await client.callTool({ name: "apple_mail_watch", arguments: args });
+    return { r, open: mail.open };
+  };
+
+  it("opens Mail, resolves the name and says nothing about Mail being closed", async () => {
+    const { r, open } = await watch({ from: ["sam@example.com"], mailboxes: ["INBOX"] });
+    expect(r.isError, textOf(r)).toBeFalsy();
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(json(r).filter.mailboxes).toEqual(["INBOX"]);
+    expect(json(r).note).toBeUndefined();
+  });
+
+  it("opens nothing without mailbox names, and says Mail is closed", async () => {
+    const { r, open } = await watch({ from: ["sam@example.com"] });
+    expect(open).not.toHaveBeenCalled();
+    expect(json(r).note).toMatch(/Mail is not running/);
+  });
+
+  it("refuses where opening is switched off", async () => {
+    const { client } = await connect(ON, {
+      osascript: { ...runner(() => false), open: async () => false },
+      isMailRunning: closed,
+    });
+    const r = await client.callTool({
+      name: "apple_mail_watch",
+      arguments: { from: ["sam@example.com"], mailboxes: ["INBOX"] },
+    });
+    expect(r.isError).toBe(true);
+    expect(textOf(r)).toMatch(/Open Mail and try again/);
+  });
+});

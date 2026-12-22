@@ -99,6 +99,22 @@ nonisolated enum VisibleTools {
     return notice
   }
 
+  /// What a server logs when it has opened its app for a call that needed it.
+  /// The same text as `OPENED_APP_LOG` in `packages/core/src/open-app.ts`.
+  static let openedAppLog = "opened-app:"
+
+  /// Whether a server's log output says it has just opened `bundleId`.
+  ///
+  /// The other way a launch is known, beside the `launching` table: whether a
+  /// read opens its app depends on what the server can answer without it, which
+  /// its name does not say. Matched as the whole end of a line, and only for the
+  /// surface's own app, so the worst a stray log line could do is show a card.
+  static func reportsOpening(_ log: String, bundleId: String) -> Bool {
+    log.split(whereSeparator: \.isNewline).contains {
+      $0.hasSuffix(" \(openedAppLog) \(bundleId)")
+    }
+  }
+
   /// Visible calls that have been asked for and not yet answered.
   ///
   /// The linger covers the gaps between presses, not a single call that runs

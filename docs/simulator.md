@@ -338,6 +338,10 @@ same machine, same iPhone 17 Pro on iOS 26.5, Settings on screen.
 | `apple_simulator_key`           | `allowWrites` | one unmodified device key from a short allowlist                        |
 | `apple_simulator_press_button`  | `allowWrites` | home, lock, rotate_left, rotate_right — the Simulator's chords, by name |
 
+With "Open an app when a tool needs it" on, a verb that needs a device screen opens a closed host
+behind the front app first (`SimulatorServer.openHost`). It boots nothing, and `press`,
+`list_devices` and `diagnostics` open nothing.
+
 Deliberately absent: boot, shutdown, erase, install, launch, terminate, open_url, push, add_media,
 set_environment, screenshot, wait_for_element. None needs a grant, and
 [`@mgcrea/mcp-ios-simulator`](https://github.com/mgcrea/mcp-ios-simulator) does them through

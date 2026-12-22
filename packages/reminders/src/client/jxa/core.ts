@@ -230,6 +230,9 @@ function dayOf(d) {
  * `allowLaunch` is opt-in per script, and only tools whose whole purpose is to
  * make Reminders do something set it. A read that silently launches Reminders is
  * a read with a side effect.
+ *
+ * A gate that finds Reminders closed is not always the end of the call: the runner may
+ * open Reminders behind the app in front and run the script again (core's `open-app.ts`).
  */
 export const script = (body: string, opts: { allowLaunch?: boolean } = {}): string => `
 ${PRELUDE}

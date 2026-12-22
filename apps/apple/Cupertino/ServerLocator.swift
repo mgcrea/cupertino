@@ -85,9 +85,11 @@ nonisolated enum ServerLocator {
   static let axIdentityVar = "CUPERTINO_AX_FOR"
 
   /// - Parameter values: env SUFFIX → text, from `gateValues`. Passed as is.
+  /// - Parameter opensApps: `SurfaceSettings.opensApps`. The servers that open
+  ///   their app read it (Mail, Notes, Reminders); the others ignore it.
   static func environment(
     for surface: Surface, allowWrites: Bool, gates: [String] = [],
-    values: [String: String] = [:], lazyTools: Bool = false
+    values: [String: String] = [:], lazyTools: Bool = false, opensApps: Bool = true
   )
     -> [String: String]
   {
@@ -96,6 +98,8 @@ nonisolated enum ServerLocator {
     for suffix in gates { env["\(surface.envPrefix)\(suffix)"] = "1" }
     for (suffix, value) in values { env["\(surface.envPrefix)\(suffix)"] = value }
     if lazyTools { env["\(surface.envPrefix)LAZY_TOOLS"] = "1" }
+    // Said only when off: a server opens its app unless told not to.
+    if !opensApps { env["\(surface.envPrefix)OPEN_APP"] = "0" }
     if surface.runtime == .node, surface.bundleID != nil,
       BridgeProtocol.isAddressable(BridgeProtocol.socketPath)
     {

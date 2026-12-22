@@ -1,4 +1,4 @@
-import { interferenceNote, type OsascriptRunner } from "@mgcrea/mcp-apple-core";
+import { interferenceNote, passively, type OsascriptRunner } from "@mgcrea/mcp-apple-core";
 
 import { MailAxLane, squash, type NativeComposer } from "./ax.js";
 import { SENT_SINCE } from "./jxa/read.js";
@@ -94,11 +94,9 @@ const sentVerdict = async (
     messages?: { dateSent?: string | null; dateReceived?: string | null }[];
   };
   try {
-    found = (await runner.run(SENT_SINCE, {
-      accountUuid,
-      subject,
-      sinceMs: since - SENT_SLACK_MS,
-    })) as typeof found;
+    found = (await passively(() =>
+      runner.run(SENT_SINCE, { accountUuid, subject, sinceMs: since - SENT_SLACK_MS }),
+    )) as typeof found;
   } catch {
     return {
       sent: null,

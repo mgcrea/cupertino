@@ -1442,6 +1442,7 @@ nonisolated final class ServerHost: @unchecked Sendable {
             allowWrites: SurfaceSettings.allowWrites(authority),
             gateOn: { SurfaceSettings.isGateOn(authority, id: $0) },
             surfaceEnabled: SurfaceSettings.isEnabled,
+            opensApps: SurfaceSettings.opensApps,
             lentScope: lentScope, connection: session)
         }
         switch reply {
@@ -1746,7 +1747,7 @@ nonisolated final class ServerHost: @unchecked Sendable {
       values: ServerLocator.gateValues(
         for: surface, isOn: { config.gates.contains($0.id) },
         text: { UserDefaults.standard.string(forKey: SurfaceSettings.gateValueKey(surface, $0)) }),
-      lazyTools: lazyTools)
+      lazyTools: lazyTools, opensApps: SurfaceSettings.opensApps)
     return (env, config, lazyTools)
   }
 
@@ -1885,6 +1886,12 @@ nonisolated final class ServerHost: @unchecked Sendable {
         // outlives the process — the exact thing `hostCall` keeps arguments
         // away from.
         if !text.isEmpty { hostLog(surface.id, .info, text, mirror: false) }
+        // The one line that is read as well as kept: the server opened its app.
+        if let bundleId = surface.bundleID,
+          VisibleTools.reportsOpening(text, bundleId: bundleId)
+        {
+          DriveActivity.inform(bundleId, .launching)
+        }
       }
     }
 
@@ -2403,6 +2410,18 @@ nonisolated enum SurfaceSettings {
   /// The app-wide default, for every surface that has not been told otherwise.
   static var appLazyTools: Bool {
     UserDefaults.standard.bool(forKey: appLazyToolsKey)
+  }
+
+  static let opensAppsKey = "openAppsWhenNeeded"
+
+  /// Whether a tool may open the app it needs, behind the one in front.
+  ///
+  /// Absence means ON, unlike the gates: it grants nothing new. Writes already
+  /// start the app they write to, and this only spares a read from refusing
+  /// because the app behind it is closed.
+  static var opensApps: Bool {
+    UserDefaults.standard.object(forKey: opensAppsKey) == nil
+      || UserDefaults.standard.bool(forKey: opensAppsKey)
   }
 
   static func gateKey(_ surface: Surface, _ gate: Surface.Gate) -> String {

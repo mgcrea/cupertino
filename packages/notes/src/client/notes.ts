@@ -2,6 +2,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 
 import {
+  createAppOpener,
   createOsascriptRunner,
   withBusyRetry,
   writeConfinedFile,
@@ -124,6 +125,14 @@ export class AppleNotesClient {
         timeoutMs: opts.config.osascriptTimeoutMs,
         surface: NOTES_SURFACE,
         logger: opts.logger,
+        openApp: opts.config.openApp
+          ? createAppOpener({
+              bundleId: "com.apple.Notes",
+              surface: NOTES_SURFACE,
+              osascriptPath: opts.config.osascriptPath,
+              logger: opts.logger,
+            })
+          : undefined,
       });
   }
 

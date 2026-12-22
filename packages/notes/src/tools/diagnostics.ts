@@ -1,4 +1,4 @@
-import { buildBaseDiagnostics } from "@mgcrea/mcp-apple-core";
+import { buildBaseDiagnostics, passively } from "@mgcrea/mcp-apple-core";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 
@@ -18,9 +18,10 @@ export const buildDiagnostics = async (
   client: AppleNotesClient,
   ctx: { allowWrites: boolean },
 ): Promise<Record<string, unknown>> => {
-  const lanes = await client.lanes();
+  // A report on what is running must not be what starts it.
+  const lanes = await passively(() => client.lanes());
   const located = client.locate();
-  const accounts = lanes.applescript === "live" ? await client.accounts() : [];
+  const accounts = lanes.applescript === "live" ? await passively(() => client.accounts()) : [];
 
   const fullDiskAccess = located.readable
     ? "granted"

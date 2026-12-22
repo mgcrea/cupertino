@@ -1,4 +1,4 @@
-import { buildBaseDiagnostics } from "@mgcrea/mcp-apple-core";
+import { buildBaseDiagnostics, passively } from "@mgcrea/mcp-apple-core";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 
@@ -15,7 +15,13 @@ import { wrap } from "./util.js";
  * the resource and the tool would drift, and the disagreement would surface as
  * "the diagnostics lied" — the one thing this file must never do.
  */
-export const buildDiagnostics = async (
+export const buildDiagnostics = (
+  client: AppleMailClient,
+  ctx: ToolContext,
+  // A report on what is running must not be what starts it.
+): Promise<Record<string, unknown>> => passively(() => report(client, ctx));
+
+const report = async (
   client: AppleMailClient,
   ctx: ToolContext,
 ): Promise<Record<string, unknown>> => {

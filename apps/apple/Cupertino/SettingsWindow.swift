@@ -269,6 +269,7 @@ struct GeneralPane: View {
   @State private var loginNeedsApproval = LoginItem.requiresApproval
   @State private var loginError: String?
   @AppStorage(SurfaceSettings.appLazyToolsKey) private var lazyTools = false
+  @AppStorage(SurfaceSettings.opensAppsKey) private var opensApps = true
   /// Written only once the listener is bound there, by `applyPort`: the stored
   /// port is what client entries are judged against, so it must never name a
   /// port nobody serves.
@@ -298,6 +299,22 @@ struct GeneralPane: View {
         Text("Context")
       } footer: {
         Text("Applies the next time a client connects. Each surface can override this.")
+      }
+
+      Section {
+        Toggle(isOn: $opensApps) {
+          Text("Open an app when a tool needs it")
+          Text(
+            "When Mail, Notes, Reminders or the Simulator is closed and a tool cannot answer "
+              + "without it, Cupertino opens it behind the app you are using. When this is off, "
+              + "the tool asks for the app to be opened instead. Writes that already start their "
+              + "app still do."
+          )
+        }
+      } header: {
+        Text("Closed apps")
+      } footer: {
+        Text("Applies the next time a client connects.")
       }
 
       Section {

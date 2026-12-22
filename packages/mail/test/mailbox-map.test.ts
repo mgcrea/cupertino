@@ -1,3 +1,4 @@
+import { isPassive, passively } from "@mgcrea/mcp-apple-core";
 import { describe, expect, it, vi } from "vitest";
 
 import { MailboxMap, type MailAccount } from "../src/client/mailbox-map.js";
@@ -192,5 +193,47 @@ describe("the account cache", () => {
     await vi.waitFor(() => expect(mail.calls()).toBe(2));
     mail.answer([account("iCloud")]);
     await expect(resolved).rejects.toThrow(/No mailbox "Nope" in account "iCloud"/);
+  });
+});
+
+/** The runner decides whether to open a closed Mail by asking `isPassive` as each script is sent. */
+describe("which reads may open Mail", () => {
+  const recording = () => {
+    const mail = deferredRunner();
+    const passive: boolean[] = [];
+    const runner: OsascriptRunner = {
+      run: ((script: string) => {
+        passive.push(isPassive());
+        return mail.runner.run(script);
+      }) as OsascriptRunner["run"],
+    };
+    let now = 0;
+    const map = new MailboxMap({ runner, allowlist: [], ttlMs: 60_000, now: () => now });
+    return { map, mail, passive, expire: () => (now += 60_000) };
+  };
+
+  it("a first read may, and the refresh behind an expired list may not", async () => {
+    const { map, mail, passive, expire } = recording();
+    const first = map.accounts();
+    mail.answer([account("iCloud")]);
+    await first;
+    expire();
+    await map.accounts();
+    expect(passive).toEqual([false, true]);
+  });
+
+  it("a read that may open Mail does not settle for a passive one in flight", async () => {
+    const { map, mail, passive } = recording();
+    const background = passively(() => map.accounts());
+    const asked = map.accounts();
+    expect(passive).toEqual([true, false]);
+    mail.fail("Mail is not running");
+    await expect(background).rejects.toThrow("not running");
+    // The passive read ending must not forget the one still in flight.
+    const joined = map.accounts();
+    expect(passive).toHaveLength(2);
+    mail.answer([account("iCloud")]);
+    expect(names(await asked)).toEqual(["iCloud"]);
+    expect(names(await joined)).toEqual(["iCloud"]);
   });
 });

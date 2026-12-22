@@ -10,6 +10,7 @@ import {
   type FilterNoun,
   type Watch,
   type WatchRegistry,
+  passively,
 } from "@mgcrea/mcp-apple-core";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
@@ -384,7 +385,9 @@ export class MailWatchService {
   /** Ask Mail for its accounts, then rebuild the lookup from them. */
   async #refresh(): Promise<void> {
     // Forced: the point of a refresh is Mail's answer now, not the client's cache.
-    this.#accounts = await this.#client.accounts(true);
+    // Passive: this runs behind polls and triggers, and a watch must not bring
+    // back a Mail the person quit.
+    this.#accounts = await passively(() => this.#client.accounts(true));
     this.#refreshedAt = this.#now();
     this.#rebuild();
   }
@@ -605,7 +608,13 @@ export class MailWatchService {
   ): Promise<{ watch: Watch; running: boolean }> {
     const registry = this.#registry;
     if (!registry) throw new Error("Mail watches are not bound to a registry.");
-    const running = await this.#isMailRunning();
+    let running = await this.#isMailRunning();
+    // Setting a watch by mailbox name is a request for Mail. An event
+    // subscription is not opened for (`requireRunningFor`): its arguments are
+    // parsed on every poll, so it would keep bringing Mail back.
+    if (!running && mailboxes && mailboxes.length > 0) {
+      running = (await this.#client.runner.open?.()) ?? false;
+    }
     const scope = await this.resolveMailboxScope(mailboxes ?? [], running);
     const watch = registry.add(normalizeFilter({ ...filter, scope }));
     return { watch, running };

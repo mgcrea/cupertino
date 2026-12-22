@@ -564,6 +564,9 @@ function messageSummary(m, accountUuid, mailboxName) {
  * `allowLaunch` is opt-in per script, and only the tools whose whole purpose is
  * to make Mail do something (send, reply, forward, check for new mail) set it.
  * A read that silently launches Mail is a read with a side effect.
+ *
+ * A gate that finds Mail closed is not always the end of the call: the runner may
+ * open Mail behind the app in front and run the script again (core's `open-app.ts`).
  */
 export const script = (body: string, opts: { allowLaunch?: boolean } = {}): string => `
 ${PRELUDE}

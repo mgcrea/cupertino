@@ -19,6 +19,11 @@ import { z } from "zod";
  * come from `BaseConfigSchema`.
  */
 const ConfigSchema = BaseConfigSchema.extend({
+  /**
+   * Open Reminders, behind the app in front, when a tool needs it and it is closed.
+   * Off, that tool refuses and says to open it.
+   */
+  openApp: z.boolean().default(true),
   /** Account allowlist (names or ids). Empty means every account. */
   accounts: z.array(z.string().min(1)).default([]),
   /**
@@ -67,6 +72,7 @@ export const loadConfig = (env: NodeJS.ProcessEnv = process.env): Config =>
     allowWrites: parseBool(env.APPLE_REMINDERS_ALLOW_WRITES),
     exposePrompts: parseBool(env.APPLE_REMINDERS_EXPOSE_PROMPTS),
     lazyTools: parseBool(env.APPLE_REMINDERS_LAZY_TOOLS),
+    openApp: parseBool(env.APPLE_REMINDERS_OPEN_APP),
     accounts: parseList(env.APPLE_REMINDERS_ACCOUNTS),
     lists: parseList(env.APPLE_REMINDERS_LISTS),
     storePath: trimmed(env.APPLE_REMINDERS_STORE),

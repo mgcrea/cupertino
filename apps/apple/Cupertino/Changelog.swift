@@ -409,6 +409,25 @@ nonisolated enum Changelog {
   /// `nil` in any tagged build: CI asserts the CHANGELOG's head section is the
   /// tag's version, so there is no `[Unreleased]` left to emit by then. The
   /// pane shows it in debug builds only, where it is true of what is running.
-  static let unreleased: Release? = nil
+  // swift-format-ignore
+  private static let unreleasedRelease: Release = Release(
+    version: "Unreleased",
+    date: "",
+    sections: [
+      Section(
+        name: "Added",
+        lead: [],
+        entries: [
+          Entry(
+            ordinal: 0,
+            headline: "A closed app is opened when a tool needs it.",
+            body: [
+              "Mail, Notes and Reminders tools that cannot answer without their app used to refuse and ask for it to be opened. Cupertino now opens it behind the app you are using, waits for it, and answers. The Simulator tools open Simulator.app or DeviceHub the same way, without booting a device. Anything answered from disk still opens nothing, and neither do diagnostics or background refreshes. Turn it off in Settings › General › Closed apps, or with `APPLE_MAIL_OPEN_APP=0` and its Notes and Reminders equivalents.",
+            ]),
+        ]),
+    ])
+
+  // swift-format-ignore
+  static let unreleased: Release? = unreleasedRelease
   // </generated:changelog>
 }

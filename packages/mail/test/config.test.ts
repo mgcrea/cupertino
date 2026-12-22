@@ -92,3 +92,10 @@ describe("loadConfig", () => {
     });
   });
 });
+
+describe("APPLE_MAIL_OPEN_APP", () => {
+  it("is on unless switched off, which is how Cupertino says it", () => {
+    expect(loadConfig({}).openApp).toBe(true);
+    expect(loadConfig({ APPLE_MAIL_OPEN_APP: "0" }).openApp).toBe(false);
+  });
+});

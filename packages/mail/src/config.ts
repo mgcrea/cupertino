@@ -25,6 +25,11 @@ import { z } from "zod";
  */
 const ConfigSchema = BaseConfigSchema.extend({
   /**
+   * Open Mail, behind the app in front, when a tool needs it and it is closed.
+   * Off, that tool refuses and says to open it.
+   */
+  openApp: z.boolean().default(true),
+  /**
    * Account allowlist (names or UUIDs). Empty means every account.
    *
    * `allowWrites` gates mutation, but the larger blast radius here is *reading*
@@ -125,6 +130,7 @@ export const loadConfig = (env: NodeJS.ProcessEnv = process.env): Config => {
     allowWrites: parseBool(env.APPLE_MAIL_ALLOW_WRITES),
     exposePrompts: parseBool(env.APPLE_MAIL_EXPOSE_PROMPTS),
     lazyTools: parseBool(env.APPLE_MAIL_LAZY_TOOLS),
+    openApp: parseBool(env.APPLE_MAIL_OPEN_APP),
     accounts: parseList(env.APPLE_MAIL_ACCOUNTS),
     mailRoot: trimmed(env.APPLE_MAIL_ROOT),
     envelopeIndexPath: trimmed(env.APPLE_MAIL_ENVELOPE_INDEX),

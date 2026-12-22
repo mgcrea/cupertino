@@ -12,6 +12,17 @@ signed macOS app. GitHub release notes are generated from commits; this file is 
 summary.
 <!-- </generated:version> -->
 
+## [Unreleased]
+
+### Added
+
+- **A closed app is opened when a tool needs it.** Mail, Notes and Reminders tools that cannot
+  answer without their app used to refuse and ask for it to be opened. Cupertino now opens it behind
+  the app you are using, waits for it, and answers. The Simulator tools open Simulator.app or
+  DeviceHub the same way, without booting a device. Anything answered from disk still opens nothing,
+  and neither do diagnostics or background refreshes. Turn it off in Settings › General › Closed
+  apps, or with `APPLE_MAIL_OPEN_APP=0` and its Notes and Reminders equivalents.
+
 ## [1.47.0] - 2026-12-15
 
 **Mail and Safari answer faster.** Help can check for an update. Reading a Mail message takes the

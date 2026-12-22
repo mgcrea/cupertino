@@ -937,6 +937,21 @@ struct UnitCheck {
       VisibleTools.notice(forTool: "apple_safari_open_url", appRunning: true)
         == .showing(.openingPage))
 
+    print("\nVisible tools: a server saying it opened its app")
+
+    // The line core's `open-app.ts` logs, under the prefix its `cli.ts` adds.
+    let opening = "[apple-notes-mcp] opened-app: com.apple.Notes"
+    check("is read", VisibleTools.reportsOpening(opening, bundleId: "com.apple.Notes"))
+    check(
+      "among other lines",
+      VisibleTools.reportsOpening("a\n\(opening)\nb", bundleId: "com.apple.Notes"))
+    check(
+      "and only for the surface's own app",
+      !VisibleTools.reportsOpening(opening, bundleId: "com.apple.mail"))
+    check(
+      "and not from the middle of a line",
+      !VisibleTools.reportsOpening(opening + " later", bundleId: "com.apple.Notes"))
+
     print("\nVisible tools: holding the notice while a call is in flight")
 
     // Mail's send spends seconds inside stripCitation, longer than the linger,
@@ -1569,6 +1584,15 @@ struct UnitCheck {
       check("and carries the hosts", env["APPLE_SAFARI_COOKIE_HOSTS"] == "yahoo.com, example.org")
       let none = ServerLocator.environment(for: safari, allowWrites: false)
       check("with no values, no host variable at all", none["APPLE_SAFARI_COOKIE_HOSTS"] == nil)
+
+      let notes = Surface.named("notes")!
+      check(
+        "a server is told nothing about opening its app unless it may not",
+        ServerLocator.environment(for: notes, allowWrites: false)["APPLE_NOTES_OPEN_APP"] == nil)
+      check(
+        "and is told when that is switched off",
+        ServerLocator.environment(for: notes, allowWrites: false, opensApps: false)[
+          "APPLE_NOTES_OPEN_APP"] == "0")
     }
 
     // ─── McpFrame ───

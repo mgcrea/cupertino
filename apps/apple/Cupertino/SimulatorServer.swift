@@ -87,6 +87,65 @@ nonisolated enum SimulatorServer {
       + "`open -a Simulator` (or ios_simulator_power with open_window)."
   }
 
+  /// What a refusal adds when the host was opened for that same call.
+  static func justOpened(_ host: String) -> String {
+    host == deviceHub
+      ? "DeviceHub was closed and has just been opened. It shows a device once one is booted and "
+        + "selected in its sidebar."
+      : "Simulator.app was closed and has just been opened. It shows a device once one is booted."
+  }
+
+  private static let openingLock = NSLock()
+  /// When opening the host last failed. Behind `openingLock`.
+  private nonisolated(unsafe) static var openingFailed: Date?
+  private static let openingCooldown: TimeInterval = 60
+  /// How long a host just opened is given to draw a device that is booted.
+  private static let drawingWait: TimeInterval = 5
+
+  /// Open the simulator's host behind the app in front, when it is closed.
+  /// Answers which one it opened, nil when it was already running.
+  ///
+  /// It boots nothing: which device to run is the caller's, and
+  /// `ios_simulator_power` does it. Held under a lock so that two calls at once
+  /// open it once, the second then finding it running.
+  private static func openHost(_ surface: Surface) throws -> String? {
+    let id = host(surface)
+    openingLock.lock()
+    defer { openingLock.unlock() }
+    // Without the grant the call cannot read the host once it is open.
+    guard AccessibilityDriver.isTrusted(), AccessibilityDriver.copies(of: id).isEmpty else {
+      return nil
+    }
+    if let failed = openingFailed, abs(failed.timeIntervalSinceNow) < openingCooldown {
+      throw AccessibilityDriver.Failure.refused(
+        "Opening \(hostName(id)) failed less than a minute ago, so it is not tried again yet. "
+          + notRunning(id))
+    }
+    do {
+      // `launch` lights the notice and gives the front back if the host took it.
+      guard try AccessibilityDriver.launch(bundleId: id, scope: scope(surface)).launched else {
+        return nil
+      }
+      openingFailed = nil
+    } catch {
+      openingFailed = Date()
+      throw error
+    }
+    // A window is there before the device in it is drawn. Not waited for with
+    // nothing booted, since none will be.
+    guard case .found(let devices) = CoreSimulatorCatalog.devices(),
+      devices.contains(where: \.booted)
+    else { return id }
+    let deadline = Date().addingTimeInterval(drawingWait)
+    while Date() < deadline {
+      if let all = try? targets(surface: surface), all.contains(where: { $0.screen != nil }) {
+        break
+      }
+      usleep(200_000)
+    }
+    return id
+  }
+
   static func hostName(_ host: String) -> String {
     host == deviceHub ? "DeviceHub" : "Simulator.app"
   }
@@ -100,7 +159,11 @@ nonisolated enum SimulatorServer {
 
   // ─── dispatch ──────────────────────────────────────────────────────────────
 
-  static func handle(_ line: String, surface: Surface, writesAllowed: Bool) -> String? {
+  /// `opensApps`: whether a call may open the host when it is closed. Off
+  /// unless passed, so a check never starts one.
+  static func handle(
+    _ line: String, surface: Surface, writesAllowed: Bool, opensApps: Bool = false
+  ) -> String? {
     InProcessRPC.dispatch(
       line,
       name: "cupertino-simulator",
@@ -110,7 +173,9 @@ nonisolated enum SimulatorServer {
       read: { uri, id in readResource(uri, id: id, surface: surface, writesAllowed: writesAllowed)
       },
       call: { name, args, id in
-        let reply = call(name, args: args, id: id, surface: surface, writesAllowed: writesAllowed)
+        let reply = call(
+          name, args: args, id: id, surface: surface, writesAllowed: writesAllowed,
+          opensApps: opensApps)
         // Any call keeps an open driving session alive — see `DrivingSession`.
         DrivingSession.touch()
         return reply
@@ -646,7 +711,18 @@ nonisolated enum SimulatorServer {
   }
 
   /// The one target a call addresses.
-  private static func target(surface: Surface, args: [String: Any]) throws -> Target {
+  ///
+  /// Every verb that needs a device screen comes through here once its arguments
+  /// are known to be good, which is why the host is opened here and nowhere
+  /// earlier. `press` does not: its handle came from a host that was running, so
+  /// opening another would not make it valid.
+  private static func target(
+    surface: Surface, args: [String: Any], opensApps: Bool
+  ) throws -> Target {
+    let opened = opensApps ? try openHost(surface) : nil
+    // Said with a refusal below, which would otherwise read as a host that had
+    // been open all along.
+    let note = opened.map { " " + justOpened($0) } ?? ""
     let all = try targets(surface: surface)
     let resolved = all.filter { $0.screen != nil }
     if let wanted = (args["device"] as? String)?.trimmingCharacters(in: .whitespaces),
@@ -662,7 +738,7 @@ nonisolated enum SimulatorServer {
           "No open device window named '\(wanted)'. "
             + (names.isEmpty
               ? "No window resolves to a device screen."
-              : "Open: \(names.joined(separator: ", "))."))
+              : "Open: \(names.joined(separator: ", ")).") + note)
       }
       return hit
     }
@@ -673,8 +749,9 @@ nonisolated enum SimulatorServer {
       let reasons = all.map { "window \($0.window.index): \($0.problem ?? "?")" }
       throw AccessibilityDriver.Failure.refused(
         all.isEmpty
-          ? "\(hostName(host(surface))) has no window."
-          : "No window resolves to a device screen. " + reasons.joined(separator: "; "))
+          ? "\(hostName(host(surface))) has no window." + note
+          : "No window resolves to a device screen. " + reasons.joined(separator: "; ") + "."
+            + note)
     default:
       let names = resolved.compactMap { $0.device?.name }
       throw AccessibilityDriver.Failure.refused(
@@ -718,7 +795,8 @@ nonisolated enum SimulatorServer {
   // ─── calls ─────────────────────────────────────────────────────────────────
 
   private static func call(
-    _ name: String, args: [String: Any], id: Any?, surface: Surface, writesAllowed: Bool
+    _ name: String, args: [String: Any], id: Any?, surface: Surface, writesAllowed: Bool,
+    opensApps: Bool
   ) -> String {
     // Refused BEFORE the driver is reached. None of these is listed with
     // writes off, and a server must not rely on its caller being compliant.
@@ -737,7 +815,7 @@ nonisolated enum SimulatorServer {
         return ok(id, listDevices(surface: surface))
 
       case "apple_simulator_ui_tree":
-        let target = try target(surface: surface, args: args)
+        let target = try target(surface: surface, args: args, opensApps: opensApps)
         let tree = try AccessibilityDriver.expand(
           handle: target.screen!.handle, detail: DesktopServer.detail(args),
           bounds: DesktopServer.bounds(args), scope: reach)
@@ -751,7 +829,7 @@ nonisolated enum SimulatorServer {
         if wantedId == nil && wantedRole == nil && wantedName == nil && !pressableOnly {
           return failure(id, "Give at least one of id, role, name or pressableOnly.")
         }
-        let target = try target(surface: surface, args: args)
+        let target = try target(surface: surface, args: args, opensApps: opensApps)
         let tree = try AccessibilityDriver.expand(
           handle: target.screen!.handle, detail: .all, bounds: DesktopServer.bounds(args),
           scope: reach,
@@ -782,7 +860,7 @@ nonisolated enum SimulatorServer {
         guard let x = number(args["x"]), let y = number(args["y"]) else {
           return failure(id, "Both 'x' and 'y' are required, in iOS points.")
         }
-        let target = try target(surface: surface, args: args)
+        let target = try target(surface: surface, args: args, opensApps: opensApps)
         guard target.onWindow else { return failure(id, "Tap " + offWindow) }
         let frame = target.screen!.frame
         let point = CGPoint(x: x, y: y)
@@ -811,7 +889,7 @@ nonisolated enum SimulatorServer {
           return failure(id, "fromX, fromY, toX and toY are all required, in iOS points.")
         }
         let durationMs = max(16, min(args["durationMs"] as? Int ?? 400, 5000))
-        let target = try target(surface: surface, args: args)
+        let target = try target(surface: surface, args: args, opensApps: opensApps)
         guard target.onWindow else { return failure(id, "Swipe " + offWindow) }
         let frame = target.screen!.frame
         let from = CGPoint(x: fromX, y: fromY)
@@ -836,7 +914,7 @@ nonisolated enum SimulatorServer {
         guard let text = args["text"] as? String, !text.isEmpty else {
           return failure(id, "The 'text' argument is required.")
         }
-        _ = try target(surface: surface, args: args)
+        _ = try target(surface: surface, args: args, opensApps: opensApps)
         try front(simulator, scope: reach)
         let unmapped = try AccessibilityDriver.typeByKeyCodes(
           text, scope: reach, announcing: simulator)
@@ -857,7 +935,7 @@ nonisolated enum SimulatorServer {
           return failure(
             id, "Unknown device key '\(key)'. Known: \(deviceKeys.joined(separator: ", ")).")
         }
-        _ = try target(surface: surface, args: args)
+        _ = try target(surface: surface, args: args, opensApps: opensApps)
         try front(simulator, scope: reach)
         try AccessibilityDriver.key(key, modifiers: [], scope: reach, announcing: simulator)
         return ok(id, ["key": key])
@@ -874,7 +952,7 @@ nonisolated enum SimulatorServer {
             id,
             "Unknown button '\(button)'. Known: \(buttons.keys.sorted().joined(separator: ", ")).")
         }
-        _ = try target(surface: surface, args: args)
+        _ = try target(surface: surface, args: args, opensApps: opensApps)
         try front(simulator, scope: reach)
         try AccessibilityDriver.key(
           chord.key, modifiers: chord.modifiers, scope: reach, announcing: simulator)
@@ -885,7 +963,7 @@ nonisolated enum SimulatorServer {
           return failure(
             id, "'pose' is one of \(poses.keys.sorted().joined(separator: ", ")).")
         }
-        return ok(id, try setPose(pose, args: args, surface: surface))
+        return ok(id, try setPose(pose, args: args, surface: surface, opensApps: opensApps))
 
       default:
         return failure(id, "unknown tool '\(name)'")
@@ -920,9 +998,9 @@ nonisolated enum SimulatorServer {
   /// and both Partially Open and Open draw the inner `LCD-1` (devicectl's
   /// `info displays` agreed: the inner panel active, the outer not). So the read
   /// back confirms the fold, never which of the two open poses it is.
-  private static func setPose(_ pose: String, args: [String: Any], surface: Surface) throws
-    -> [String: Any]
-  {
+  private static func setPose(
+    _ pose: String, args: [String: Any], surface: Surface, opensApps: Bool
+  ) throws -> [String: Any] {
     let reach = scope(surface)
     guard host(surface) == deviceHub else {
       throw AccessibilityDriver.Failure.refused(
@@ -939,6 +1017,7 @@ nonisolated enum SimulatorServer {
       throw AccessibilityDriver.Failure.refused(
         "\(device.name) is not booted; boot it with ios_simulator_boot or simctl first.")
     }
+    if opensApps { _ = try openHost(surface) }
     let window = try windowShowing(device, surface: surface)
 
     let label = poses[pose]!

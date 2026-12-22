@@ -20,6 +20,11 @@ import { z } from "zod";
  */
 const ConfigSchema = BaseConfigSchema.extend({
   /**
+   * Open Notes, behind the app in front, when a tool needs it and it is closed.
+   * Off, that tool refuses and says to open it.
+   */
+  openApp: z.boolean().default(true),
+  /**
    * Account allowlist (names or ids). Empty means every account.
    *
    * `allowWrites` gates mutation, but the larger blast radius is *reading* a
@@ -64,6 +69,7 @@ export const loadConfig = (env: NodeJS.ProcessEnv = process.env): Config =>
     allowWrites: parseBool(env.APPLE_NOTES_ALLOW_WRITES),
     exposePrompts: parseBool(env.APPLE_NOTES_EXPOSE_PROMPTS),
     lazyTools: parseBool(env.APPLE_NOTES_LAZY_TOOLS),
+    openApp: parseBool(env.APPLE_NOTES_OPEN_APP),
     accounts: parseList(env.APPLE_NOTES_ACCOUNTS),
     storePath: trimmed(env.APPLE_NOTES_STORE),
     indexMode: trimmed(env.APPLE_NOTES_INDEX_MODE),
