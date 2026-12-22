@@ -220,7 +220,42 @@ nonisolated enum Changelog {
   /// literal, and this one is releases of sections of entries of strings — the
   /// exact shape that turns into a multi-second type-check with no diagnostic.
   // swift-format-ignore
-  static let releases: [Release] = [v1_47_0, v1_46_1, v1_46_0, v1_45_1, v1_45_0]
+  static let releases: [Release] = [v1_48_0, v1_47_0, v1_46_1, v1_46_0, v1_45_1]
+
+  // swift-format-ignore
+  private static let v1_48_0: Release = Release(
+    version: "1.48.0",
+    date: "2026-12-22",
+    sections: [
+      Section(
+        name: "Added",
+        lead: [],
+        entries: [
+          Entry(
+            ordinal: 0,
+            headline: "A closed app is opened when a tool needs it.",
+            body: [
+              "Mail, Notes and Reminders tools that cannot answer without their app used to refuse and ask for it to be opened. Cupertino now opens it behind the app you are using, waits for it, and answers. The Simulator tools open Simulator.app or DeviceHub the same way; they do not choose a device to boot. Anything answered from disk still opens nothing, and neither do diagnostics or background refreshes. Turn it off in Settings › General › Closed apps, or with `APPLE_MAIL_OPEN_APP=0` and its Notes and Reminders equivalents.",
+            ]),
+          Entry(
+            ordinal: 1,
+            headline: "Safari picks from a page's custom lists.",
+            body: [
+              "Many forms draw their own dropdown instead of using the browser's. Once such a list is open, `apple_safari_page_elements` lists its choices as `kind: \"option\"`, and `apple_safari_click` picks one.",
+            ]),
+        ]),
+      Section(
+        name: "Fixed",
+        lead: [],
+        entries: [
+          Entry(
+            ordinal: 2,
+            headline: "Safari sees radio buttons and checkboxes a page restyles.",
+            body: [
+              "Some forms hide the real control and draw their own beside it, so it was missing from the list. It is now listed through its visible label, with whether it is ticked, and can be clicked. A hidden or disabled choice is refused.",
+            ]),
+        ]),
+    ])
 
   // swift-format-ignore
   private static let v1_47_0: Release = Release(
@@ -375,59 +410,11 @@ nonisolated enum Changelog {
         ]),
     ])
 
-  // swift-format-ignore
-  private static let v1_45_0: Release = Release(
-    version: "1.45.0",
-    date: "2026-11-28",
-    sections: [
-      Section(
-        name: "Added",
-        lead: [],
-        entries: [
-          Entry(
-            ordinal: 0,
-            headline: "Antigravity CLI can connect over HTTP.",
-            body: [
-              "Select Antigravity CLI in Cupertino’s client settings to configure your enabled surfaces. The CLI connects directly to Cupertino on this Mac using its own token.",
-            ]),
-        ]),
-      Section(
-        name: "Fixed",
-        lead: [],
-        entries: [
-          Entry(
-            ordinal: 1,
-            headline: "Safari tab tools skip hidden windows with no tabs.",
-            body: [
-              "Listing tabs, reading a page and closing tabs now work when Safari keeps an empty hidden window, including one from another profile.",
-            ]),
-        ]),
-    ])
-
   /// Work that is written down but not shipped.
   ///
   /// `nil` in any tagged build: CI asserts the CHANGELOG's head section is the
   /// tag's version, so there is no `[Unreleased]` left to emit by then. The
   /// pane shows it in debug builds only, where it is true of what is running.
-  // swift-format-ignore
-  private static let unreleasedRelease: Release = Release(
-    version: "Unreleased",
-    date: "",
-    sections: [
-      Section(
-        name: "Added",
-        lead: [],
-        entries: [
-          Entry(
-            ordinal: 0,
-            headline: "A closed app is opened when a tool needs it.",
-            body: [
-              "Mail, Notes and Reminders tools that cannot answer without their app used to refuse and ask for it to be opened. Cupertino now opens it behind the app you are using, waits for it, and answers. The Simulator tools open Simulator.app or DeviceHub the same way; they do not choose a device to boot. Anything answered from disk still opens nothing, and neither do diagnostics or background refreshes. Turn it off in Settings › General › Closed apps, or with `APPLE_MAIL_OPEN_APP=0` and its Notes and Reminders equivalents.",
-            ]),
-        ]),
-    ])
-
-  // swift-format-ignore
-  static let unreleased: Release? = unreleasedRelease
+  static let unreleased: Release? = nil
   // </generated:changelog>
 }

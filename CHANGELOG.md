@@ -6,22 +6,34 @@ Notable changes to this repository. The format follows
 
 <!-- <generated:version> generated from package.json by `make version` — do not edit by hand -->
 
-Releases are tagged per artifact, and a tag names what it publishes: `mail-v1.47.0`,
-`notes-v1.47.0`, `reminders-v1.47.0`, `core-v1.47.0` for the npm packages, and `app-v1.47.0` for the
+Releases are tagged per artifact, and a tag names what it publishes: `mail-v1.48.0`,
+`notes-v1.48.0`, `reminders-v1.48.0`, `core-v1.48.0` for the npm packages, and `app-v1.48.0` for the
 signed macOS app. GitHub release notes are generated from commits; this file is the curated
 summary.
 <!-- </generated:version> -->
 
-## [Unreleased]
+## [1.48.0] - 2026-12-22
+
+**Tools open the app they need.** If Mail, Notes, Reminders or the Simulator is closed, it opens
+behind the app you are using instead of asking you to. Safari picks from custom lists.
 
 ### Added
 
 - **A closed app is opened when a tool needs it.** Mail, Notes and Reminders tools that cannot
   answer without their app used to refuse and ask for it to be opened. Cupertino now opens it behind
   the app you are using, waits for it, and answers. The Simulator tools open Simulator.app or
-  DeviceHub the same way; they do not choose a device to boot. Anything answered from disk still opens nothing,
-  and neither do diagnostics or background refreshes. Turn it off in Settings › General › Closed
-  apps, or with `APPLE_MAIL_OPEN_APP=0` and its Notes and Reminders equivalents.
+  DeviceHub the same way; they do not choose a device to boot. Anything answered from disk still
+  opens nothing, and neither do diagnostics or background refreshes. Turn it off in Settings ›
+  General › Closed apps, or with `APPLE_MAIL_OPEN_APP=0` and its Notes and Reminders equivalents.
+- **Safari picks from a page's custom lists.** Many forms draw their own dropdown instead of using
+  the browser's. Once such a list is open, `apple_safari_page_elements` lists its choices as
+  `kind: "option"`, and `apple_safari_click` picks one.
+
+### Fixed
+
+- **Safari sees radio buttons and checkboxes a page restyles.** Some forms hide the real control and
+  draw their own beside it, so it was missing from the list. It is now listed through its visible
+  label, with whether it is ticked, and can be clicked. A hidden or disabled choice is refused.
 
 ## [1.47.0] - 2026-12-15
 
@@ -3914,7 +3926,8 @@ from source.
   keeps every unrelated key, leaves a recoverable backup, migrates a legacy `apple-*` entry only
   when this app wrote it, and cannot leave a truncated config or a stray temp file.
 
-[unreleased]: https://github.com/mgcrea/cupertino/compare/app-v1.47.0...HEAD
+[unreleased]: https://github.com/mgcrea/cupertino/compare/app-v1.48.0...HEAD
+[1.48.0]: https://github.com/mgcrea/cupertino/compare/app-v1.47.0...app-v1.48.0
 [1.47.0]: https://github.com/mgcrea/cupertino/compare/app-v1.46.1...app-v1.47.0
 [1.46.1]: https://github.com/mgcrea/cupertino/compare/app-v1.46.0...app-v1.46.1
 [1.46.0]: https://github.com/mgcrea/cupertino/compare/app-v1.45.1...app-v1.46.0
