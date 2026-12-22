@@ -168,6 +168,33 @@ describe("the runner on a closed app", () => {
     expect(exec).toHaveBeenCalledTimes(2);
   });
 
+  it("holds a call that arrives while the app is starting until it is ready", async () => {
+    const app = fakeApp({ startsIn: 1_000 });
+    const states: AppState[] = [];
+    let second: Promise<unknown> | undefined;
+    const exec = vi.fn(async () => {
+      states.push(app.state());
+      return app.state() === "closed"
+        ? JSON.stringify({ ok: false, error: { code: "APP_NOT_RUNNING", message: "x" } })
+        : JSON.stringify({ ok: true, data: 7 });
+    });
+    const runner = createOsascriptRunner({
+      osascriptPath: "/usr/bin/osascript",
+      timeoutMs: 1_000,
+      surface: SURFACE,
+      exec,
+      openApp: app.opener,
+    });
+    // Announced the moment it is seen starting: the window a second call falls in.
+    app.warn.mockImplementation(() => {
+      expect(app.state()).toBe("starting");
+      second = runner.run(SCRIPT);
+    });
+    await expect(runner.run(SCRIPT)).resolves.toBe(7);
+    await expect(second).resolves.toBe(7);
+    expect(states).toEqual(["closed", "ready", "ready"]);
+  });
+
   it("refuses, as before, when it does not open apps", async () => {
     const app = fakeApp();
     const { runner, exec } = runnerFor(app, false);

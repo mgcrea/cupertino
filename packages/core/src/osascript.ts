@@ -197,6 +197,17 @@ export const createOsascriptRunner = (opts: OsascriptOptions): OsascriptRunner =
   const enqueue = createQueue();
   const exec = opts.exec ?? defaultExec(opts.surface);
 
+  let opening: Promise<void> | null = null;
+  const openShared = async (openApp: AppOpener): Promise<void> => {
+    const mine = openApp();
+    opening = mine;
+    try {
+      await mine;
+    } finally {
+      if (opening === mine) opening = null;
+    }
+  };
+
   const attempt = async <T>(
     script: string,
     params?: unknown,
@@ -236,12 +247,16 @@ export const createOsascriptRunner = (opts: OsascriptOptions): OsascriptRunner =
     call?: { timeoutMs?: number },
   ): Promise<T> => {
     assertStaticScript(script);
+    // An app being opened counts as running from its first moment, so its gate
+    // would let this script through to one that cannot answer yet. Its failure
+    // is the other call's to report; this one asks for itself.
+    if (opening && !isPassive()) await opening.catch(() => undefined);
     let answer = await attempt<T>(script, params, call);
     // Only the gate's own answer is run again. It comes before the script's
     // first Apple Event, so nothing has happened yet; a -600 from osascript can
     // come from the middle of a write, and repeating that could do it twice.
     if (answer.closed && opts.openApp && !isPassive()) {
-      await opts.openApp();
+      await openShared(opts.openApp);
       answer = await attempt<T>(script, params, call);
     }
     if (answer.closed) throw new AppNotRunningError(opts.surface);
@@ -250,7 +265,7 @@ export const createOsascriptRunner = (opts: OsascriptOptions): OsascriptRunner =
 
   const open = async (): Promise<boolean> => {
     if (!opts.openApp || isPassive()) return false;
-    await opts.openApp();
+    await openShared(opts.openApp);
     return true;
   };
 

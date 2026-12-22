@@ -431,6 +431,11 @@ describe("a watch by mailbox name while Mail is closed", () => {
   });
 });
 
+const only = (passive: boolean[]) => {
+  expect(passive.length).toBeGreaterThan(0);
+  expect(passive).not.toContain(false);
+};
+
 /** Each records whether the account read it sends could open Mail. */
 describe("work that must never open Mail", () => {
   const recording = () => {
@@ -443,10 +448,6 @@ describe("work that must never open Mail", () => {
       }) as OsascriptRunner["run"],
     };
     return { passive, osascript };
-  };
-  const only = (passive: boolean[]) => {
-    expect(passive.length).toBeGreaterThan(0);
-    expect(passive).not.toContain(false);
   };
 
   it("locating the index, which every read from disk does", async () => {
