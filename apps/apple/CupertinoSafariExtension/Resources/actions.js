@@ -279,6 +279,14 @@
   /** A coarse kind, so a caller can tell a link from a text field without a selector. */
   function kind(el) {
     const tag = el.tagName.toLowerCase();
+    if (
+      el.getAttribute("role") === "option" &&
+      tag !== "option" &&
+      tag !== "input" &&
+      tag !== "textarea" &&
+      tag !== "select"
+    )
+      return "option";
     if (tag === "a") return "link";
     if (tag === "select") return "select";
     if (tag === "textarea") return "textfield";
@@ -314,6 +322,7 @@
     "[role=link]",
     "[role=checkbox]",
     "[role=radio]",
+    "[role=option]:not(option)",
     "[role=switch]",
     "[role=tab]",
     "[contenteditable=true]",
@@ -386,6 +395,23 @@
     return null;
   }
 
+  // Workday paints a radio beside an invisible native input. Only its own
+  // visible label can stand in for it. Keep the handle on the input so
+  // checked, disabled and activation all refer to the same control.
+  function controlHost(el, k) {
+    if (k === "file") return fileHost(el);
+    if (visible(el)) return el;
+    if (
+      (k === "radio" || k === "checkbox") &&
+      el.tagName === "INPUT" &&
+      el.getAttribute("aria-hidden") !== "true" &&
+      !el.hidden
+    ) {
+      return Array.from(el.labels || []).find(visible) || null;
+    }
+    return null;
+  }
+
   /**
    * Ticked or not. `"mixed"` for a tri-state box, because rounding it to either
    * boolean would misreport a "select all" that is partly selected.
@@ -452,8 +478,7 @@
     let truncated = false;
     for (const el of all) {
       const k = kind(el);
-      // A file input is shown by its drop zone; everything else by itself.
-      const shown = k === "file" ? fileHost(el) : visible(el) ? el : null;
+      const shown = controlHost(el, k);
       if (!shown) continue;
       if (wantKind && k !== wantKind) continue;
       const text = k === "file" ? fileLabel(el, shown) : label(el);
@@ -577,7 +602,13 @@
     // and not the state it went to ("Submit", not "Submitting"). The new label,
     // when there is one, is worth saying too: it is the page answering.
     const before = label(el);
-    el.scrollIntoView({ block: "center", behavior: "instant" });
+    const k = kind(el);
+    let shown = el;
+    if (k === "radio" || k === "checkbox" || k === "option") {
+      shown = controlHost(el, k);
+      if (!shown || isDisabled(el)) throw new Error("This choice is hidden or disabled.");
+    }
+    shown.scrollIntoView({ block: "center", behavior: "instant" });
     el.click();
     const after = el.isConnected ? label(el) : before;
     return {

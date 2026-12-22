@@ -1134,6 +1134,52 @@ describe("element ids", () => {
     click: () => void clicks.push(name),
   });
 
+  it.each(["radio", "checkbox"])("uses a visible label for a hidden native %s", (type) => {
+    const calls: string[] = [];
+    const caption = el(
+      "label",
+      {},
+      { innerText: "Yes", scrollIntoView: () => calls.push("scroll") },
+    );
+    const input = el(
+      "input",
+      { type },
+      {
+        labels: [caption],
+        checked: false,
+        getBoundingClientRect: () => ({ width: 0, height: 0 }),
+        click: () => calls.push("click"),
+      },
+    );
+    const { run } = page([input]);
+    const list = run({ action: "elements", kind: type, limit: 10 });
+    expect(list.data.elements).toMatchObject([
+      { kind: type, label: "Yes", checked: false, inView: true },
+    ]);
+    const [elementId] = ids(list);
+    expect(run({ action: "click", elementId }).ok).toBe(true);
+    expect(calls).toEqual(["scroll", "click"]);
+    caption.getBoundingClientRect = () => ({ ...input.getBoundingClientRect(), width: 0 });
+    expect(ids(run({ action: "elements", limit: 10 }))).toEqual([]);
+    expect(run({ action: "click", elementId }).ok).toBe(false);
+  });
+
+  it("finds custom listbox options by label and refuses disabled choices", () => {
+    const calls: string[] = [];
+    const choice = (name: string, disabled: string) =>
+      el(
+        "li",
+        { role: "option", "aria-disabled": disabled },
+        { innerText: name, scrollIntoView: () => {}, click: () => calls.push(name) },
+      );
+    const { run } = page([choice("Select One", "true"), choice("France", "false")]);
+    const [disabled] = ids(run({ action: "elements", kind: "option", limit: 10 }));
+    const [elementId] = ids(run({ action: "elements", kind: "option", query: "france", limit: 1 }));
+    expect(run({ action: "click", elementId: disabled }).ok).toBe(false);
+    expect(run({ action: "click", elementId }).ok).toBe(true);
+    expect(calls).toEqual(["France"]);
+  });
+
   it("keeps an element's id when the page is listed again, through a different filter", () => {
     const clicks: string[] = [];
     const { run } = page([button("Sitemap URL", clicks), button("Submit", clicks)]);

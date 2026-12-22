@@ -55,6 +55,7 @@ const ELEMENT_KINDS = [
   "textfield",
   "checkbox",
   "radio",
+  "option",
   "select",
   "file",
   "control",
@@ -93,7 +94,9 @@ export const registerElementTools = (server: McpServer, client: AppleSafariClien
           "This is also how you READ a form. A checkbox or radio carries `checked` (true, false, " +
           'or "mixed"); a select carries the option text it shows in `value`; a greyed-out ' +
           'control is still listed, with `disabled: true`. Radios are `kind: "radio"`, ' +
-          "separate from checkboxes, because each group has one answer.\n\n" +
+          "separate from checkboxes, because each group has one answer. " +
+          'For a custom listbox, open it and list kind "option" by label, then click the choice. ' +
+          "Use fill for native selects.\n\n" +
           'A file upload is `kind: "file"`, listed even when the page hides the input inside ' +
           "a drop zone (it usually does), named by its label or the zone's text, with `accept` " +
           "(the types it takes), `multiple`, and `files` (the names it holds). Attach to it " +
