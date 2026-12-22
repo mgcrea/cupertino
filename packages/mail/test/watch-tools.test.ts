@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
+import { isPassive } from "@mgcrea/mcp-apple-core";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
@@ -10,6 +11,7 @@ import { MAIL_SURFACE, MailNotRunningError } from "../src/client/errors.js";
 import type { OsascriptRunner } from "../src/client/osascript.js";
 import { loadConfig } from "../src/config.js";
 import { createServer } from "../src/server.js";
+import { mailEventAdapter } from "../src/tools/events.js";
 
 /**
  * The watch tools, over a real Envelope Index fixture.
@@ -426,5 +428,79 @@ describe("a watch by mailbox name while Mail is closed", () => {
     });
     expect(r.isError).toBe(true);
     expect(textOf(r)).toMatch(/Open Mail and try again/);
+  });
+});
+
+/** Each records whether the account read it sends could open Mail. */
+describe("work that must never open Mail", () => {
+  const recording = () => {
+    const passive: boolean[] = [];
+    const inner = runner();
+    const osascript: OsascriptRunner = {
+      run: ((script: string) => {
+        passive.push(isPassive());
+        return inner.run(script);
+      }) as OsascriptRunner["run"],
+    };
+    return { passive, osascript };
+  };
+  const only = (passive: boolean[]) => {
+    expect(passive.length).toBeGreaterThan(0);
+    expect(passive).not.toContain(false);
+  };
+
+  it("locating the index, which every read from disk does", async () => {
+    const { passive, osascript } = recording();
+    await build({}, { osascript }).client.locate();
+    only(passive);
+  });
+
+  it("a watch's refresh, first and forced", async () => {
+    const { passive, osascript } = recording();
+    const { watches } = build(ON, { osascript, isMailRunning: running });
+    await watches!.ensure();
+    await watches!.onTrigger(() => undefined);
+    only(passive);
+    watches!.close();
+  });
+
+  it("an event subscription by mailbox name, even with nothing cached", async () => {
+    const passive: boolean[] = [];
+    const osascript: OsascriptRunner = {
+      run: (async () => {
+        passive.push(isPassive());
+        throw new MailNotRunningError(MAIL_SURFACE);
+      }) as OsascriptRunner["run"],
+    };
+    // Mail answers pgrep once and is gone by the time it is asked anything.
+    let asked = 0;
+    const { events } = build(
+      { APPLE_MAIL_ALLOW_EVENTS: "1" },
+      { osascript, isMailRunning: async () => ++asked === 2 },
+    );
+    await mailEventAdapter(events!)
+      .parseArguments({ from: ["sam@example.com"], mailboxes: ["INBOX"] })
+      .catch(() => undefined);
+    // Past the refusal for a closed Mail, and on to resolving the names.
+    expect(asked).toBeGreaterThanOrEqual(2);
+    expect(passive.length).toBeGreaterThan(1);
+    only(passive);
+    events!.close();
+  });
+
+  it("a watch on a mailbox that can never match, or with no index to read", async () => {
+    const open = vi.fn(async () => true);
+    const closedMail = { osascript: { ...runner(() => false), open }, isMailRunning: closed };
+    const call = async (env: NodeJS.ProcessEnv, mailbox: string) => {
+      const { client } = await connect({ ...ON, ...env }, closedMail);
+      return client.callTool({
+        name: "apple_mail_watch",
+        arguments: { from: ["sam@example.com"], mailboxes: [mailbox] },
+      });
+    };
+    expect(textOf(await call({}, "Sent Messages"))).toMatch(/never watched/);
+    const noIndex = await call({ APPLE_MAIL_INDEX_MODE: "off" }, "INBOX");
+    expect(textOf(noIndex)).toMatch(/cannot be read/);
+    expect(open).not.toHaveBeenCalled();
   });
 });

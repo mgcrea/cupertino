@@ -80,6 +80,46 @@ describe("createAppOpener", () => {
     await expect(app.opener()).rejects.toThrow(/had not finished starting after 20s/);
   });
 
+  it("keeps waiting when a look at the starting app fails, and says nothing until it is seen", async () => {
+    const answers: (AppState | Error)[] = ["closed", new Error("timed out"), "closed", "starting"];
+    const log: string[] = [];
+    const opener = createAppOpener({
+      bundleId: "com.example.test",
+      surface: SURFACE,
+      osascriptPath: "/nonexistent",
+      logger: { warn: () => log.push("said") },
+      open: async () => void log.push("open"),
+      state: async () => {
+        const next = answers.shift() ?? "ready";
+        log.push(next instanceof Error ? "error" : next);
+        if (next instanceof Error) throw next;
+        return next;
+      },
+      now: () => 0,
+      sleep: async () => undefined,
+    });
+    await opener();
+    expect(log).toEqual(["closed", "open", "error", "closed", "starting", "said", "ready"]);
+  });
+
+  it("announces nothing when the open was accepted and no app came up", async () => {
+    let clock = 0;
+    const warn = vi.fn();
+    const opener = createAppOpener({
+      bundleId: "com.example.test",
+      surface: SURFACE,
+      osascriptPath: "/nonexistent",
+      logger: { warn },
+      open: async () => undefined,
+      state: async () => "closed",
+      now: () => clock,
+      sleep: async (ms) => void (clock += ms),
+    });
+    await expect(opener()).rejects.toBeInstanceOf(AppNotRunningError);
+    expect(warn).not.toHaveBeenCalled();
+    await expect(opener()).rejects.toThrow(/not tried again/);
+  });
+
   it("does not try a failed opening again until the cooldown is over", async () => {
     const app = fakeApp({ openFails: "Unable to find application" });
     await expect(app.opener()).rejects.toThrow(/could not be opened: Unable to find application/);

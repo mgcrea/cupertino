@@ -563,15 +563,7 @@ export class MailWatchService {
       return [];
     }
     if (!(running ?? (await this.#isMailRunning()))) throw this.#mailboxesNeedMail();
-    for (const name of mailboxes) {
-      // The source excludes these for every watch, so a watch on one would never fire.
-      if (isUnwatchedMailbox(`imap://x/${name}`)) {
-        throw new PreconditionError(
-          `"${name}" is never ${noun === "watch" ? "watched" : "followed"}: Sent, Drafts, Junk ` +
-            `and Trash are excluded, so a ${noun} on it could never fire.`,
-        );
-      }
-    }
+    this.#refuseUnwatched(mailboxes);
     await this.ensure();
     const rowids = await this.#client.mailboxRowidsFor(mailboxes);
     if (rowids.length > MAX_WATCHED_MAILBOXES) {
@@ -581,6 +573,19 @@ export class MailWatchService {
       );
     }
     return rowids.map(String);
+  }
+
+  /** The source excludes these for every watch, so a watch on one would never fire. */
+  #refuseUnwatched(mailboxes: string[]): void {
+    const noun = this.#noun;
+    for (const name of mailboxes) {
+      if (isUnwatchedMailbox(`imap://x/${name}`)) {
+        throw new PreconditionError(
+          `"${name}" is never ${noun === "watch" ? "watched" : "followed"}: Sent, Drafts, Junk ` +
+            `and Trash are excluded, so a ${noun} on it could never fire.`,
+        );
+      }
+    }
   }
 
   /**
@@ -613,6 +618,9 @@ export class MailWatchService {
     // subscription is not opened for (`requireRunningFor`): its arguments are
     // parsed on every poll, so it would keep bringing Mail back.
     if (!running && mailboxes && mailboxes.length > 0) {
+      // What can be refused without Mail is, before opening it for nothing.
+      this.#refuseUnwatched(mailboxes);
+      await this.ensure();
       running = (await this.#client.runner.open?.()) ?? false;
     }
     const scope = await this.resolveMailboxScope(mailboxes ?? [], running);

@@ -105,8 +105,10 @@ nonisolated enum SimulatorServer {
   /// Open the simulator's host behind the app in front, when it is closed.
   /// Answers which one it opened, nil when it was already running.
   ///
-  /// It boots nothing: which device to run is the caller's, and
-  /// `ios_simulator_power` does it. Held under a lock so that two calls at once
+  /// It asks for no device: which one to run is the caller's, and
+  /// `ios_simulator_power` does it. Simulator.app, before Xcode 27, has a setting
+  /// of its own that boots the last device used when it starts, and that is left
+  /// to it. Held under a lock so that two calls at once
   /// open it once, the second then finding it running.
   private static func openHost(_ surface: Surface) throws -> String? {
     let id = host(surface)
@@ -131,11 +133,14 @@ nonisolated enum SimulatorServer {
       openingFailed = Date()
       throw error
     }
-    // A window is there before the device in it is drawn. Not waited for with
-    // nothing booted, since none will be.
-    guard case .found(let devices) = CoreSimulatorCatalog.devices(),
-      devices.contains(where: \.booted)
-    else { return id }
+    // A window is there before the device in it is drawn. With nothing booted
+    // DeviceHub draws none, so it is not waited for; Simulator.app may be
+    // starting one of its own.
+    if id == deviceHub {
+      guard case .found(let devices) = CoreSimulatorCatalog.devices(),
+        devices.contains(where: \.booted)
+      else { return id }
+    }
     let deadline = Date().addingTimeInterval(drawingWait)
     while Date() < deadline {
       if let all = try? targets(surface: surface), all.contains(where: { $0.screen != nil }) {
@@ -723,7 +728,13 @@ nonisolated enum SimulatorServer {
     // Said with a refusal below, which would otherwise read as a host that had
     // been open all along.
     let note = opened.map { " " + justOpened($0) } ?? ""
-    let all = try targets(surface: surface)
+    let all: [Target]
+    do {
+      all = try targets(surface: surface)
+    } catch AccessibilityDriver.Failure.noWindows where opened != nil {
+      // The usual state of a host just opened with nothing booted.
+      all = []
+    }
     let resolved = all.filter { $0.screen != nil }
     if let wanted = (args["device"] as? String)?.trimmingCharacters(in: .whitespaces),
       !wanted.isEmpty
@@ -1007,6 +1018,10 @@ nonisolated enum SimulatorServer {
         "A pose is set in DeviceHub, Xcode 27's device window, and \(hostName(host(surface))) "
           + "is hosting the simulator here.")
     }
+    // Unnamed, the device is read off DeviceHub's windows. Named, it is checked
+    // first, so a name that cannot take a pose opens nothing.
+    let named = (args["device"] as? String)?.trimmingCharacters(in: .whitespaces) ?? ""
+    if opensApps, named.isEmpty { _ = try openHost(surface) }
     let device = try poseDevice(args: args, surface: surface)
     let shapes = panels(for: device.deviceType)
     guard shapes.count > 1 else {

@@ -1873,11 +1873,12 @@ nonisolated final class ServerHost: @unchecked Sendable {
     // exit status is still reported; the only thing given up is the guarantee
     // that a final stderr line is logged before the "server exited" line.
     onDedicatedThread("cupertino.stderr") {
+      var openings = VisibleTools.OpeningReader()
       while true {
         let data = childErr.fileHandleForReading.availableData
         if data.isEmpty { break }
-        let text = String(decoding: data, as: UTF8.self)
-          .trimmingCharacters(in: .whitespacesAndNewlines)
+        let chunk = String(decoding: data, as: UTF8.self)
+        let text = chunk.trimmingCharacters(in: .whitespacesAndNewlines)
         // Ring buffer only, never the stderr mirror. A server's stderr is log
         // output by its own contract, but what it logs is not under this
         // host's control, and this is the one lane `CallCapture`'s redaction
@@ -1888,7 +1889,7 @@ nonisolated final class ServerHost: @unchecked Sendable {
         if !text.isEmpty { hostLog(surface.id, .info, text, mirror: false) }
         // The one line that is read as well as kept: the server opened its app.
         if let bundleId = surface.bundleID,
-          VisibleTools.reportsOpening(text, bundleId: bundleId)
+          openings.reportsOpening(chunk, bundleId: bundleId)
         {
           DriveActivity.inform(bundleId, .launching)
         }

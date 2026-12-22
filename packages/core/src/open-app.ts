@@ -66,10 +66,12 @@ function run(argv) {
 }
 `;
 
-const run = (cmd: string, args: string[], stdin?: string): Promise<string> =>
+const reasonOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+
+const run = (cmd: string, args: string[], timeoutMs: number, stdin?: string): Promise<string> =>
   new Promise((resolve, reject) => {
     // Bounded, because a wedged LaunchServices would otherwise hold the call forever.
-    const child = execFile(cmd, args, { timeout: 10_000 }, (err, stdout, stderr) => {
+    const child = execFile(cmd, args, { timeout: timeoutMs }, (err, stdout, stderr) => {
       if (err) reject(new Error(stderr.trim() || err.message));
       else resolve(stdout.trim());
     });
@@ -82,12 +84,17 @@ export const createAppOpener = (opts: AppOpenerOptions): AppOpener => {
     opts.open ??
     (async (id: string) => {
       // `-g`: the app stays behind the one the person is using.
-      await run("/usr/bin/open", ["-g", "-b", id]);
+      await run("/usr/bin/open", ["-g", "-b", id], 10_000);
     });
   const state =
     opts.state ??
     (async (id: string) =>
-      (await run(opts.osascriptPath, ["-l", "JavaScript", "-", id], STATE_SCRIPT)) as AppState);
+      (await run(
+        opts.osascriptPath,
+        ["-l", "JavaScript", "-", id],
+        5_000,
+        STATE_SCRIPT,
+      )) as AppState);
   const now = opts.now ?? (() => performance.now());
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
 
@@ -100,10 +107,16 @@ export const createAppOpener = (opts: AppOpenerOptions): AppOpener => {
   };
 
   const bringUp = async (): Promise<void> => {
-    const deadline = now() + OPEN_READY_MS;
     // Asked first: `open` on an app that is already up is a reopen, which can
     // put a window on screen. Somebody may have opened it since the refusal.
-    let current = await state(bundleId);
+    let current: AppState = "closed";
+    try {
+      current = await state(bundleId);
+    } catch (err) {
+      fail(`Whether it is open could not be read: ${reasonOf(err)}.`);
+    }
+    const deadline = now() + OPEN_READY_MS;
+    let opened = false;
     if (current === "closed") {
       if (failedAt !== null) {
         const left = failedAt + OPEN_COOLDOWN_MS - now();
@@ -118,17 +131,26 @@ export const createAppOpener = (opts: AppOpenerOptions): AppOpener => {
       try {
         await open(bundleId);
       } catch (err) {
-        fail(`It could not be opened: ${err instanceof Error ? err.message : String(err)}.`);
+        fail(`It could not be opened: ${reasonOf(err)}.`);
       }
-      opts.logger?.warn?.(`${OPENED_APP_LOG} ${bundleId}`);
-      current = await state(bundleId);
+      opened = true;
     }
+    let announced = false;
     while (current !== "ready") {
       if (now() >= deadline) {
         fail(`It was opened and had not finished starting after ${OPEN_READY_MS / 1000}s.`);
       }
-      await sleep(POLL_MS);
-      current = await state(bundleId);
+      // A probe that fails while the app starts says nothing about the app: a
+      // busy Mac is slow to answer both, so it is asked again until the deadline.
+      const next = await state(bundleId).catch(() => null);
+      if (next) current = next;
+      // Said once it is seen running, so an `open` that started nothing is not
+      // announced as an app that opened.
+      if (opened && !announced && current !== "closed") {
+        opts.logger?.warn?.(`${OPENED_APP_LOG} ${bundleId}`);
+        announced = true;
+      }
+      if (current !== "ready") await sleep(POLL_MS);
     }
     failedAt = null;
   };

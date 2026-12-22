@@ -131,8 +131,9 @@ watch on everything, and the filter is the trust boundary, a line in a tool call
 saying whose messages may arrive unasked. Scope is per watch and core knows it only as opaque keys.
 Mail's `mailboxes` resolve to Envelope Index rowids, and each row carries its own mailbox and its
 Gmail labels as keys; a watch with none takes every mailbox but Sent, Drafts, Junk and Trash, and
-mail from the account's own addresses never matches. Naming mailboxes needs Mail running, since
-Mail is what resolves them; a watch without them works with Mail closed, though nothing arrives
+mail from the account's own addresses never matches. Naming mailboxes needs Mail, which is
+what resolves them, so `apple_mail_watch` opens a closed Mail in the background, or refuses where
+that is switched off; a watch without them works with Mail closed, though nothing arrives
 until Mail fetches. Messages needs no running app, skips your own messages, tapbacks and group
 events (a rename, someone joining or leaving), and wants phone numbers in international form (`+33612345678`): an entry the store does not hold is reported
 as `unresolved`, with `suggestions` when it holds near misses.

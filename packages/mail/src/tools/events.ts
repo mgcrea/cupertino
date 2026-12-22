@@ -1,4 +1,5 @@
 import {
+  passively,
   isoMs,
   occurrenceTimestamp,
   parseSenderArgs,
@@ -82,7 +83,8 @@ export const mailEventAdapter = (service: MailWatchService): EventTypeAdapter<Ma
       resolve: async ({ from, domains, mailboxes }) => ({
         ...(from ? { from } : {}),
         ...(domains ? { domains } : {}),
-        scope: await service.resolveMailboxScope(mailboxes ?? [], true),
+        // Passive, since this is parsed on every poll and Mail may have quit since `open`.
+        scope: await passively(() => service.resolveMailboxScope(mailboxes ?? [], true)),
       }),
     }),
 

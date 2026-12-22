@@ -104,7 +104,7 @@ export const registerMessageTools = (
                 note:
                   `Not downloaded by Mail yet: ${missing.join(", ")}. Its bytes are not on ` +
                   "disk; apple_mail_save_attachment asks Mail to download it, which takes a " +
-                  "few seconds per file and needs Mail running and online.",
+                  "few seconds per file and needs Mail online.",
               }
             : {}),
         };
@@ -220,7 +220,7 @@ export const registerMessageTools = (
         "Save one attachment to disk. It can only write into APPLE_MAIL_ATTACHMENT_DIR (default " +
         "~/Downloads) and will not overwrite an existing file unless you ask it to. An attachment " +
         "Mail has not downloaded (retrievable: false) is fetched by Mail from the server first, " +
-        'which needs Mail running and online and can take a few seconds; `from` says "mail" ' +
+        'which needs Mail online and can take a few seconds; `from` says "mail" ' +
         "then. Write-gated because it puts a file on the user's disk.",
       inputSchema: z.object({
         ref: messageRefArg,

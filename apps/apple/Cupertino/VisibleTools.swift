@@ -115,6 +115,24 @@ nonisolated enum VisibleTools {
     }
   }
 
+  /// A server's log output, read in whatever pieces the pipe gave, for
+  /// `reportsOpening`: a line cut between two reads is held until it is whole.
+  struct OpeningReader {
+    private var partial = ""
+    /// More than any line that could be the one looked for.
+    private static let limit = 4096
+
+    mutating func reportsOpening(_ chunk: String, bundleId: String) -> Bool {
+      let text = partial + chunk
+      guard let end = text.lastIndex(where: \.isNewline) else {
+        partial = String(text.suffix(Self.limit))
+        return false
+      }
+      partial = String(text[text.index(after: end)...].suffix(Self.limit))
+      return VisibleTools.reportsOpening(String(text[..<end]), bundleId: bundleId)
+    }
+  }
+
   /// Visible calls that have been asked for and not yet answered.
   ///
   /// The linger covers the gaps between presses, not a single call that runs

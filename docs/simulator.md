@@ -339,7 +339,8 @@ same machine, same iPhone 17 Pro on iOS 26.5, Settings on screen.
 | `apple_simulator_press_button`  | `allowWrites` | home, lock, rotate_left, rotate_right — the Simulator's chords, by name |
 
 With "Open an app when a tool needs it" on, a verb that needs a device screen opens a closed host
-behind the front app first (`SimulatorServer.openHost`). It boots nothing, and `press`,
+behind the front app first (`SimulatorServer.openHost`). It asks for no device to boot (Simulator.app's
+own setting may start the last one used; not measured here), and `press`,
 `list_devices` and `diagnostics` open nothing.
 
 Deliberately absent: boot, shutdown, erase, install, launch, terminate, open_url, push, add_media,

@@ -1545,7 +1545,7 @@ export class AppleMailClient {
       } catch (error) {
         if (error instanceof MailNotRunningError) {
           throw new PreconditionError(
-            `${notStored} Mail is not running to download it. Open Mail and try again.`,
+            `${notStored} Mail is needed to download it. ${error.message}`,
           );
         }
         // The generic advice, raising the osascript budget, cannot outlast
