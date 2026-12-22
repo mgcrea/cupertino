@@ -439,15 +439,22 @@ follows it is in `packages/core/src/open-app.ts`:
   osascript can come from the middle of a write and is never repeated.
 - **`passively` marks work that must not open anything**: diagnostics, Mail's background account
   refresh, a watch's polls, and lookups that have an answer without the app. It is carried by
-  `AsyncLocalStorage`, so it covers whatever the callback awaits.
+  `AsyncLocalStorage`, so it covers whatever the callback awaits. Opening is the default, so new work
+  of that kind has to be wrapped, including a step that follows a "Mail is running" check: Mail can
+  quit in between. "work that must never open Mail" in `packages/mail/test/watch-tools.test.ts` shows
+  how to pin one. The check for a sent message after a send, and `list_open_drafts`' Drafts lookup,
+  are wrapped and not pinned.
 - **An event subscription by mailbox name still refuses while Mail is closed.** Its arguments are
   parsed on every poll, so opening Mail there would bring back a Mail the person quit.
   `apple_mail_watch` is asked once, and does open it.
+- **A starting app already passes the gate.** `NSRunningApplication` lists it before it can answer,
+  so a call that arrives during an opening waits for it in the runner rather than relying on the gate.
 - **Concurrent calls share one opening, and a failed one is not repeated for 60 s**, per server
   process.
 - **The card comes from the server's log.** Whether a read opens its app is not in its name, so the
   server logs `opened-app: <bundle id>` and `VisibleTools.reportsOpening` reads it.
 - **The Simulator surface does its own**, in `SimulatorServer.openHost`, since the app serves it.
+  `simulator-check` does not cover it: opening is off there, so that a check never starts an app.
 
 `SurfaceSettings.opensApps` is the switch, on when absent. It reaches a node server as
 `APPLE_<SURFACE>_OPEN_APP=0`, only when off.
