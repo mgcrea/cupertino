@@ -7,6 +7,8 @@
  * It is not a general-purpose MIME library and does not try to be.
  */
 
+import { decodeEntityText, READING_ENTITIES } from "./entities.js";
+
 export type Header = { name: string; value: string };
 
 export type MimePart = {
@@ -364,26 +366,24 @@ export const partText = (part: MimePart): string => decodeCharset(partBytes(part
 
 /** Very small HTML-to-text pass: enough to read a marketing email, not a renderer. */
 export const htmlToText = (html: string): string =>
-  html
-    .replaceAll(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, "")
-    // The rule above needs a closing tag. The scan lane parses only the first
-    // maxBytes of a file, so a style block routinely has none — and the tag
-    // stripper then left the CSS behind as prose for a body search to match.
-    .replaceAll(/<(script|style)[^>]*>[\s\S]*$/gi, "")
-    .replaceAll(/<br\s*\/?>/gi, "\n")
-    .replaceAll(/<\/(p|div|tr|h[1-6]|li)>/gi, "\n")
-    .replaceAll(/<li[^>]*>/gi, "- ")
-    .replaceAll(/<[^>]+>/g, "")
-    // A tag cut off mid-attribute. Anchored on a tag name so that prose using a
-    // bare "<" as a less-than sign keeps it.
-    .replaceAll(/<\/?[a-zA-Z][^>]*$/g, "")
-    .replaceAll("&nbsp;", " ")
-    .replaceAll("&amp;", "&")
-    .replaceAll("&lt;", "<")
-    .replaceAll("&gt;", ">")
-    .replaceAll("&quot;", '"')
-    .replaceAll("&#39;", "'")
-    .replaceAll(/&#(\d+);/g, (_, d: string) => String.fromCodePoint(Number(d)))
+  decodeEntityText(
+    html
+      .replaceAll(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, "")
+      // The rule above needs a closing tag. The scan lane parses only the first
+      // maxBytes of a file, so a style block routinely has none — and the tag
+      // stripper then left the CSS behind as prose for a body search to match.
+      .replaceAll(/<(script|style)[^>]*>[\s\S]*$/gi, "")
+      .replaceAll(/<br\s*\/?>/gi, "\n")
+      .replaceAll(/<\/(p|div|tr|h[1-6]|li)>/gi, "\n")
+      .replaceAll(/<li[^>]*>/gi, "- ")
+      .replaceAll(/<[^>]+>/g, "")
+      // A tag cut off mid-attribute. Anchored on a tag name so that prose using a
+      // bare "<" as a less-than sign keeps it.
+      .replaceAll(/<\/?[a-zA-Z][^>]*$/g, "")
+      // A plain space, which is what somebody searching for the words types.
+      .replaceAll(/&nbsp;/gi, " "),
+    READING_ENTITIES,
+  )
     .replaceAll(/[ \t]+\n/g, "\n")
     .replaceAll(/\n{3,}/g, "\n\n")
     .trim();

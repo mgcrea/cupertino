@@ -259,6 +259,22 @@ describe("html to text", () => {
     expect(htmlToText("x&nbsp;&amp;&nbsp;y &#233;")).toBe("x & y é");
   });
 
+  it("decodes hexadecimal and named entities, French ones included", () => {
+    expect(
+      htmlToText("L&#x2019;&eacute;t&eacute; &Agrave; 5&nbsp;&euro; &mdash; &apos;ok&apos;"),
+    ).toBe("L\u2019été À 5 € \u2014 'ok'");
+  });
+
+  it("decodes each entity once, so text that spells one stays as written", () => {
+    expect(htmlToText("<p>write &amp;lt; for &lt;, and &amp;#39; too</p>")).toBe(
+      "write &lt; for <, and &#39; too",
+    );
+  });
+
+  it("leaves a character reference no character has instead of failing the read", () => {
+    expect(htmlToText("<p>a &#99999999; b &bogus; c</p>")).toBe("a &#99999999; b &bogus; c");
+  });
+
   it("collapses runaway blank lines to a single paragraph break", () => {
     expect(htmlToText("<p>a</p><br><br><br><p>b</p>")).toBe("a\n\nb");
   });

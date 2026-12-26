@@ -22,6 +22,8 @@
  * without the window.
  */
 
+import { decodeEntities, MARKUP_ENTITIES } from "./entities.js";
+
 export type Edit = { find: string; replace: string };
 
 /** A range of UTF-16 offsets, `end` exclusive. */
@@ -169,61 +171,6 @@ type Token =
    */
   | { kind: "text"; raw: string; text: string; at: number[] };
 
-const NAMED: Record<string, string> = {
-  amp: "&",
-  lt: "<",
-  gt: ">",
-  quot: '"',
-  apos: "'",
-  nbsp: " ",
-};
-
-const decodeEntity = (whole: string, name: string): string => {
-  if (name[0] === "#") {
-    const code =
-      name[1] === "x" || name[1] === "X"
-        ? Number.parseInt(name.slice(2), 16)
-        : Number.parseInt(name.slice(1), 10);
-    return Number.isFinite(code) && code > 0 && code <= 0x10ffff
-      ? String.fromCodePoint(code)
-      : whole;
-  }
-  return NAMED[name.toLowerCase()] ?? whole;
-};
-
-/**
- * A run's text with its entities decoded, and where each of its UTF-16 units came from in the
- * run, so an edit can be spliced into the source and the rest of the run kept as it was.
- */
-const decodeEntities = (raw: string): { text: string; at: number[] } => {
-  let text = "";
-  const at: number[] = [];
-  let cursor = 0;
-  const copy = (end: number) => {
-    for (; cursor < end; cursor += 1) {
-      text += raw[cursor];
-      at.push(cursor);
-    }
-  };
-  for (const entity of raw.matchAll(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi)) {
-    const whole = entity[0];
-    const decoded = decodeEntity(whole, entity[1] as string);
-    copy(entity.index);
-    if (decoded === whole) {
-      copy(entity.index + whole.length);
-      continue;
-    }
-    // Every unit of a decoded entity maps to its `&`; a match never ends inside one, since
-    // matches are whole graphemes.
-    for (let unit = 0; unit < decoded.length; unit += 1) at.push(entity.index);
-    text += decoded;
-    cursor = entity.index + whole.length;
-  }
-  copy(raw.length);
-  at.push(raw.length);
-  return { text, at };
-};
-
 const encodeText = (text: string): string =>
   text
     .replaceAll("&", "&amp;")
@@ -250,7 +197,7 @@ const tokenize = (html: string): Token[] => {
   const tokens: Token[] = [];
   let text = "";
   const flush = () => {
-    if (text) tokens.push({ kind: "text", raw: text, ...decodeEntities(text) });
+    if (text) tokens.push({ kind: "text", raw: text, ...decodeEntities(text, MARKUP_ENTITIES) });
     text = "";
   };
   let at = 0;
