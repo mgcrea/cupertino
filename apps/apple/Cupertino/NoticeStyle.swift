@@ -115,6 +115,8 @@ nonisolated enum NoticeStyle {
   struct Settings: Equatable, Sendable {
     var placement: Placement
     var size: Size
+    /// The gap between the card and the edges it is pinned to, in points.
+    var margin: Double
     /// The sound as the card arrives, by the name `NSSound(named:)` resolves
     /// against `/System/Library/Sounds`. EMPTY MEANS SILENT, which is what "no
     /// sound" is here — there is no separate switch, because a switch plus two
@@ -129,8 +131,8 @@ nonisolated enum NoticeStyle {
     var isSilent: Bool { arriving.isEmpty && leaving.isEmpty }
   }
 
-  /// Top right, medium and silent — which is exactly how the card behaved
-  /// before any of this was settable.
+  /// Top right, medium, 20 points in and silent — which is exactly how the card
+  /// behaved before any of this was settable.
   ///
   /// Silent by default and not "Tink, quietly". This fires whenever an agent
   /// touches the screen, which on a working session is many times an hour, and
@@ -139,11 +141,16 @@ nonisolated enum NoticeStyle {
   /// alert sound reads as a cue under what you are doing rather than as an
   /// alert.
   static let defaults = Settings(
-    placement: .topRight, size: .medium, arriving: "", leaving: "", volume: 0.35)
+    placement: .topRight, size: .medium, margin: 20, arriving: "", leaving: "", volume: 0.35)
+
+  /// What the margin may be. The top is what keeps a large card, and the Shell
+  /// card stacked beyond it, out of the vertical middle of a 13" display.
+  static let margins: ClosedRange<Double> = 0...200
 
   enum Keys {
     static let placement = "notice.placement"
     static let size = "notice.size"
+    static let margin = "notice.margin"
     static let arriving = "notice.soundArriving"
     static let leaving = "notice.soundLeaving"
     static let volume = "notice.soundVolume"
@@ -166,16 +173,17 @@ nonisolated enum NoticeStyle {
       placement: store.string(forKey: Keys.placement).flatMap(Placement.init(rawValue:))
         ?? defaults.placement,
       size: store.string(forKey: Keys.size).flatMap(Size.init(rawValue:)) ?? defaults.size,
+      margin: number(store.object(forKey: Keys.margin), in: margins, fallback: defaults.margin),
       arriving: store.string(forKey: Keys.arriving) ?? defaults.arriving,
       leaving: store.string(forKey: Keys.leaving) ?? defaults.leaving,
-      volume: fraction(store.object(forKey: Keys.volume), fallback: defaults.volume))
+      volume: number(store.object(forKey: Keys.volume), in: 0...1, fallback: defaults.volume))
   }
 
-  /// A stored 0…1 clamped into it, or the fallback when there is none.
+  /// A stored number clamped into its range, or the fallback when there is none.
   ///
   /// The `String` case is the launch-argument one above. The clamp is not
-  /// theoretical: a slider cannot produce 1.4, and `defaults write` can.
-  static func fraction(_ raw: Any?, fallback: Double) -> Double {
+  /// theoretical: a slider cannot produce a volume of 1.4, and `defaults write` can.
+  static func number(_ raw: Any?, in range: ClosedRange<Double>, fallback: Double) -> Double {
     let value: Double? =
       switch raw {
       case let number as NSNumber: number.doubleValue
@@ -183,11 +191,8 @@ nonisolated enum NoticeStyle {
       default: nil
       }
     guard let value, value.isFinite else { return fallback }
-    return min(1, max(0, value))
+    return min(range.upperBound, max(range.lowerBound, value))
   }
-
-  /// The gap between the card and the edges it is pinned to.
-  static let margin: CGFloat = 20
 
   /// Where a card of this size goes on this display.
   ///
@@ -197,12 +202,15 @@ nonisolated enum NoticeStyle {
   /// that backwards puts the card under the Dock, where it is not obviously
   /// absent, only unread.
   ///
+  /// `margin` has no default, so a caller cannot forget the one somebody chose.
+  /// A centred card uses it from the top or bottom edge only.
+  ///
   /// Clamped into `visible` at the end. A card cannot currently be wider than a
   /// display, but the widest one is 546pt at `.large` and the narrowest useful
   /// display is not much more than twice that — and a notice hanging off the
   /// side of the screen is the failure this whole type exists to avoid.
   static func frame(
-    for size: CGSize, in visible: CGRect, placement: Placement, margin: CGFloat = margin
+    for size: CGSize, in visible: CGRect, placement: Placement, margin: CGFloat
   ) -> CGRect {
     let x: CGFloat =
       switch placement {

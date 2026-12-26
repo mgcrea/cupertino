@@ -731,8 +731,8 @@ therefore the harness, not a picture.
 ## The notice is placeable, sizeable and optionally audible, 2026-09-21
 
 Preferences in Settings → General, read through `NoticeStyle`: which of six places along the top or
-bottom edge the card sits in, how large it is drawn, and which of the Mac's alert sounds it makes
-arriving and leaving, at what volume.
+bottom edge the card sits in, how far in from the edge, how large it is drawn, and which of the Mac's
+alert sounds it makes arriving and leaving, at what volume.
 
 All of it is appearance, and the line matters more than the controls. **None of it can stop the
 card appearing, change what it says, or move it off the display holding the application being
@@ -744,6 +744,7 @@ silence it would put that back. The sound is the one addition that can only ADD 
 |                | Key                    | Default    | What it may not do                     |
 | -------------- | ---------------------- | ---------- | -------------------------------------- |
 | Position       | `notice.placement`     | `topRight` | leave the driven application's display |
+| Distance       | `notice.margin`        | 20 pt      | leave 0–200, or the display            |
 | Size           | `notice.size`          | `medium`   | reach zero, or the vertical middle     |
 | Sound arriving | `notice.soundArriving` | none       | replace the card                       |
 | Sound leaving  | `notice.soundLeaving`  | none       | replace the card                       |

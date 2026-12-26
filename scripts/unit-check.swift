@@ -1272,13 +1272,14 @@ struct UnitCheck {
     // visible frame starts at 0 and the top edge is 875.
     let display = CGRect(x: 0, y: 0, width: 1440, height: 875)
     let noticeCard = CGSize(width: 320, height: 60)
-    let m = NoticeStyle.margin
+    let m = NoticeStyle.defaults.margin
     func at(
-      _ placement: NoticeStyle.Placement, _ frame: CGRect = display, _ size: CGSize = noticeCard
+      _ placement: NoticeStyle.Placement, _ frame: CGRect = display, _ size: CGSize = noticeCard,
+      margin: CGFloat = NoticeStyle.defaults.margin
     )
       -> CGRect
     {
-      NoticeStyle.frame(for: size, in: frame, placement: placement)
+      NoticeStyle.frame(for: size, in: frame, placement: placement, margin: margin)
     }
     check(
       "top right is where the card shipped, and is still the default",
@@ -1294,6 +1295,20 @@ struct UnitCheck {
     check(
       "every placement stays inside the display",
       NoticeStyle.Placement.allCases.allSatisfy { display.contains(at($0)) })
+
+    check("the card shipped 20 points in", m == 20)
+    check(
+      "a larger margin moves a corner card in from both edges",
+      at(.topRight, margin: 80)
+        == CGRect(x: 1440 - 320 - 80, y: 875 - 60 - 80, width: 320, height: 60)
+        && at(.bottomLeft, margin: 80).origin == CGPoint(x: 80, y: 80))
+    check(
+      "and a centred one from its own edge only",
+      at(.top, margin: 80).midX == display.midX && at(.top, margin: 80).maxY == 875 - 80)
+    check(
+      "no margin on offer reaches the vertical middle",
+      at(.top, margin: NoticeStyle.margins.upperBound).minY > display.midY
+        && at(.bottom, margin: NoticeStyle.margins.upperBound).maxY < display.midY)
 
     // A display offset from the origin is the two-screen case, and the one an
     // `NSRect` built from width and height alone gets wrong.
@@ -1343,6 +1358,7 @@ struct UnitCheck {
       NoticeStyle.read(styles) == NoticeStyle.defaults)
     styles.set("bottom", forKey: NoticeStyle.Keys.placement)
     styles.set("large", forKey: NoticeStyle.Keys.size)
+    styles.set(64, forKey: NoticeStyle.Keys.margin)
     styles.set("Submarine", forKey: NoticeStyle.Keys.arriving)
     styles.set("Pop", forKey: NoticeStyle.Keys.leaving)
     styles.set(0.6, forKey: NoticeStyle.Keys.volume)
@@ -1350,7 +1366,8 @@ struct UnitCheck {
       "a stored choice reads back",
       NoticeStyle.read(styles)
         == NoticeStyle.Settings(
-          placement: .bottom, size: .large, arriving: "Submarine", leaving: "Pop", volume: 0.6))
+          placement: .bottom, size: .large, margin: 64, arriving: "Submarine", leaving: "Pop",
+          volume: 0.6))
     check("and a card with either sound set is not silent", !NoticeStyle.read(styles).isSilent)
     styles.set("", forKey: NoticeStyle.Keys.arriving)
     check(
@@ -1375,7 +1392,16 @@ struct UnitCheck {
       NoticeStyle.read(styles).volume == NoticeStyle.defaults.volume)
     check(
       "and so does a NaN, rather than reaching NSSound",
-      NoticeStyle.fraction(Double.nan, fallback: 0.35) == 0.35)
+      NoticeStyle.number(Double.nan, in: 0...1, fallback: 0.35) == 0.35)
+
+    styles.set("0", forKey: NoticeStyle.Keys.margin)
+    check("a margin stored as a launch argument reads as one", NoticeStyle.read(styles).margin == 0)
+    styles.set(5000, forKey: NoticeStyle.Keys.margin)
+    check(
+      "a margin past the range is clamped",
+      NoticeStyle.read(styles).margin == NoticeStyle.margins.upperBound)
+    styles.set(-40, forKey: NoticeStyle.Keys.margin)
+    check("and one off the display is too", NoticeStyle.read(styles).margin == 0)
 
     styles.set("middle", forKey: NoticeStyle.Keys.placement)
     styles.set("enormous", forKey: NoticeStyle.Keys.size)

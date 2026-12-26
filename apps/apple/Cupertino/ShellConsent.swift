@@ -222,7 +222,8 @@ final class ShellConsent: ShellConsenting {
         for stop in stops { Task.detached { stop() } }
       })
     let size = NSSize(width: style.size.scaled(380), height: style.size.scaled(60))
-    var frame = NoticeStyle.frame(for: size, in: screen.visibleFrame, placement: style.placement)
+    var frame = NoticeStyle.frame(
+      for: size, in: screen.visibleFrame, placement: style.placement, margin: style.margin)
     // One card's height in from the corner, so it never sits on the driving card, which takes
     // the corner itself.
     let step = style.size.scaled(60) + 8

@@ -510,6 +510,7 @@ private struct NoticeStyleControl: View {
   @AppStorage(NoticeStyle.Keys.placement)
   private var placement = NoticeStyle.defaults.placement.rawValue
   @AppStorage(NoticeStyle.Keys.size) private var size = NoticeStyle.defaults.size.rawValue
+  @AppStorage(NoticeStyle.Keys.margin) private var margin = NoticeStyle.defaults.margin
 
   var body: some View {
     LabeledContent {
@@ -525,6 +526,29 @@ private struct NoticeStyleControl: View {
       }
     }
     .pickerStyle(.segmented)
+
+    // The sample card follows the slider, because a number of points means
+    // little until the card is seen that far in. Rounded here rather than with
+    // `step:`, which draws a tick for every stop.
+    LabeledContent {
+      HStack {
+        Slider(
+          value: Binding(get: { margin }, set: { margin = $0.rounded() }), in: NoticeStyle.margins
+        )
+        .labelsHidden()
+        .accessibilityLabel("Distance from the edge")
+        .accessibilityValue("\(Int(margin)) points")
+        Text("\(Int(margin)) pt")
+          .monospacedDigit()
+          .foregroundStyle(.secondary)
+          .frame(width: 48, alignment: .trailing)
+      }
+      .frame(width: 220)
+    } label: {
+      Text("Distance from the edge")
+      Text("How far in from the sides of the display the card sits.")
+    }
+    .onChange(of: margin) { DrivingOverlay.shared.preview() }
 
     // The setting is otherwise unanswerable from here: the card only appears
     // while an agent is working, so a corner picked in Settings is a corner

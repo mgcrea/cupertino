@@ -68,9 +68,9 @@ import SwiftUI
 /// ## What is settable about it, and what is not
 ///
 /// `NoticeStyle` holds what somebody chose: which of six places along the top
-/// or bottom edge the card sits in, how large it is drawn, and which of the
-/// Mac's alert sounds it makes arriving and leaving, at what volume. All of it
-/// is appearance. None of it can stop the card appearing, change what it says,
+/// or bottom edge the card sits in, how far in from the edge, how large it is
+/// drawn, and which of the Mac's alert sounds it makes arriving and leaving, at
+/// what volume. All of it is appearance. None of it can stop the card appearing, change what it says,
 /// or move it off the display holding the application being driven — this is
 /// the only warning the person at the keyboard gets, and a preference that
 /// could silence it would be a preference that reintroduces the failure this
@@ -228,7 +228,7 @@ final class DrivingOverlay {
     panel.contentView = FirstClickHostingView(rootView: card)
     takesClicks = clickable && phase.takesClicks
     applyMouse()
-    place(panel, on: screen, size: phase.size(style.size), placement: style.placement)
+    place(panel, on: screen, size: phase.size(style.size), style: style)
     // NEVER makeKeyAndOrderFront — see the focus rule above.
     panel.orderFrontRegardless()
   }
@@ -334,11 +334,13 @@ final class DrivingOverlay {
   /// same failure as no notice. The corner within it is
   /// `NoticeStyle.frame`, which is where the arithmetic and its test live.
   private func place(
-    _ panel: NSPanel, on screen: NSScreen?, size: NSSize, placement: NoticeStyle.Placement
+    _ panel: NSPanel, on screen: NSScreen?, size: NSSize, style: NoticeStyle.Settings
   ) {
     guard let frame = (screen ?? NSScreen.main)?.visibleFrame else { return }
     panel.setFrame(
-      NoticeStyle.frame(for: size, in: frame, placement: placement), display: false)
+      NoticeStyle.frame(
+        for: size, in: frame, placement: style.placement, margin: style.margin),
+      display: false)
   }
 
   /// The screen holding that application's largest on-screen window.

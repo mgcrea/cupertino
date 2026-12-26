@@ -12,6 +12,14 @@ signed macOS app. GitHub release notes are generated from commits; this file is 
 summary.
 <!-- </generated:version> -->
 
+## [Unreleased]
+
+### Added
+
+- **The on-screen notice can sit further from the edge.** Settings › General › On-screen notice has
+  a "Distance from the edge" slider, from 0 to 200 points. A sample card follows it as you drag. It
+  starts at 20, where the card has always been, and the Shell card uses the same distance.
+
 ## [1.48.0] - 2026-12-22
 
 **Tools open the app they need.** If Mail, Notes, Reminders or the Simulator is closed, it opens
