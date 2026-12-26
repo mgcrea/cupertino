@@ -967,17 +967,27 @@ struct GateToggle: View {
 /// Disabled rather than hidden while the switch is off, so what is typed stays
 /// visible and nothing is lost by flipping it — and `ServerLocator.gateValues`
 /// passes it only while the switch is on, so a disabled field is also an
-/// inert one. Like a gate, it reaches servers started after the change.
+/// inert one.
+///
+/// Stored on Return or when the field is left, not on each keystroke: taking an
+/// entry out stops the servers started with it (`SpawnConfig.narrowing`), and
+/// a site half retyped is a site taken out.
 struct GateValueField: View {
   private let value: Surface.Gate.Value
   private let isOn: Bool
-  @AppStorage private var text: String
+  @AppStorage private var stored: String
+  @State private var text: String
+  @FocusState private var editing: Bool
 
   init(surface: Surface, gate: Surface.Gate, value: Surface.Gate.Value, isOn: Bool) {
     self.value = value
     self.isOn = isOn
-    _text = AppStorage(wrappedValue: "", SurfaceSettings.gateValueKey(surface, gate))
+    let key = SurfaceSettings.gateValueKey(surface, gate)
+    _stored = AppStorage(wrappedValue: "", key)
+    _text = State(initialValue: UserDefaults.standard.string(forKey: key) ?? "")
   }
+
+  private func store() { if stored != text { stored = text } }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 2) {
@@ -986,6 +996,19 @@ struct GateValueField: View {
         .font(.caption)
         .autocorrectionDisabled()
         .disabled(!isOn)
+        .focused($editing)
+        .onSubmit(store)
+        .onChange(of: editing) { if !editing { store() } }
+        .onChange(of: stored) { if !editing { text = stored } }
+        .onDisappear(perform: store)
+        // Leaving the window or the app, and quitting, finish the edit too, and
+        // none of them takes the focus off the field.
+        .onReceive(
+          NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)
+        ) { _ in store() }
+        .onReceive(
+          NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)
+        ) { _ in store() }
       if isOn && text.trimmingCharacters(in: .whitespaces).isEmpty {
         Text("No sites listed, so no site's cookies can be read.")
           .font(.caption2)

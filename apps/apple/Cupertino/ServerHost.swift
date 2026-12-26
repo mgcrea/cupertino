@@ -1752,10 +1752,7 @@ nonisolated final class ServerHost: @unchecked Sendable {
       : SurfaceSettings.lazyTools(surface) && !ClientFacade.defersSchemas(wiredClient)
     let env = ServerLocator.environment(
       for: surface, allowWrites: config.allowWrites, gates: gates,
-      values: ServerLocator.gateValues(
-        for: surface, isOn: { config.gates.contains($0.id) },
-        text: { UserDefaults.standard.string(forKey: SurfaceSettings.gateValueKey(surface, $0)) }),
-      lazyTools: lazyTools, opensApps: SurfaceSettings.opensApps)
+      values: config.values, lazyTools: lazyTools, opensApps: SurfaceSettings.opensApps)
     return (env, config, lazyTools)
   }
 
@@ -2299,6 +2296,8 @@ nonisolated struct SpawnConfig: Equatable {
   let allowWrites: Bool
   /// Gate IDs, as in `gate.<surface>.<id>`.
   let gates: Set<String>
+  /// The texts of the gates that are on, by env suffix: `ServerLocator.gateValues`.
+  var values: [String: String] = [:]
 
   /// The settings a server for `surface` would be spawned with now.
   static func current(_ surface: Surface) -> SpawnConfig {
@@ -2306,7 +2305,8 @@ nonisolated struct SpawnConfig: Equatable {
       surface: surface.id,
       enabled: SurfaceSettings.isEnabled(surface),
       allowWrites: SurfaceSettings.allowWrites(surface),
-      gates: Set(surface.gates.filter { SurfaceSettings.isGateOn(surface, $0) }.map(\.id)))
+      gates: Set(surface.gates.filter { SurfaceSettings.isGateOn(surface, $0) }.map(\.id)),
+      values: SurfaceSettings.gateValues(surface))
   }
 
   /// Whether a server spawned with these settings holds something `now` no
@@ -2325,7 +2325,18 @@ nonisolated struct SpawnConfig: Equatable {
     if enabled, !now.enabled { return "switched off" }
     if allowWrites, !now.allowWrites { return "writes switched off" }
     if let gate = gates.subtracting(now.gates).sorted().first { return "\(gate) switched off" }
+    for (name, text) in values.sorted(by: { $0.key < $1.key })
+    where !Self.entries(text).isSubset(of: Self.entries(now.values[name] ?? "")) {
+      return "an entry removed from \(name)"
+    }
     return nil
+  }
+
+  /// A gate's text as the list it is, read as the servers read it.
+  private static func entries(_ text: String) -> Set<String> {
+    Set(
+      text.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
+        .filter { !$0.isEmpty })
   }
 }
 

@@ -1557,8 +1557,10 @@ may declare a `value` (an env suffix, a label and a placeholder), stored beside 
 `gate.<surface>.<id>.value`, and `ServerLocator.gateValues` passes it as `APPLE_SAFARI_COOKIE_HOSTS`
 **only while the switch is on**, trimmed, and not at all when empty. So switching the gate off is
 the whole of switching the tool off, whatever is still typed. The field is disabled, not hidden,
-while the switch is off, and like every gate it reaches servers started after the change.
-`make unit` pins those rules.
+while the switch is off. It is stored on Return or when the field is left. A site added reaches
+servers started after that, as a gate switched on does. A site removed stops the servers that were
+started with it, as a gate switched off does (`SpawnConfig.narrowing`); until 2026-12-26 they kept
+it until they restarted. `make unit` and `make host-check` pin those rules.
 
 Outside the app, a server an MCP client starts itself (npm, or `node packages/safari/dist/cli.js`)
 takes both variables directly, but only from a process that can read the extension's container:

@@ -1240,6 +1240,22 @@ struct HostCheck {
         to: SpawnConfig(surface: "messages", enabled: true, allowWrites: true, gates: []))
         == "allowCodes switched off")
 
+    // A gate's text is a setting too: Safari's cookie gate lists the sites a
+    // server may read, and it reads the list once, like the rest.
+    func cookies(_ sites: String) -> SpawnConfig {
+      SpawnConfig(
+        surface: "safari", enabled: true, allowWrites: true, gates: ["allowCookies"],
+        values: sites.isEmpty ? [:] : ["COOKIE_HOSTS": sites])
+    }
+    let twoSites = cookies("yahoo.com, example.org")
+    check(
+      "a site removed from a gate's list is a narrowing", twoSites.exceeds(cookies("yahoo.com")))
+    check("so is the whole list emptied", twoSites.exceeds(cookies("")))
+    check("a site added is not", !cookies("yahoo.com").exceeds(twoSites))
+    check(
+      "nor is the same list in another order, case or spacing",
+      !twoSites.exceeds(cookies("Example.org,yahoo.com,")))
+
     // ─── a node session whose server waits for a call ───────────────────────
     //
     // Through the real socket and `serve`, as a wired client: `run` answers the
