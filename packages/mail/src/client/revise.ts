@@ -54,6 +54,8 @@ export type DraftFacts = {
 };
 
 export type ReviseOptions = {
+  /** The windows this draft may be in, when the client keeps some out. Omitted, every one. */
+  composers?: (() => Promise<NativeComposer[]>) | undefined;
   /** The new body. Omitted, the sender's text is left exactly as it is. */
   body?: string | undefined;
   /** Absolute paths, already resolved and gated by the client. */
@@ -143,7 +145,8 @@ export const reviseDraftInPlace = async (
   // re-bound, which the app refuses without a head to check.
   const matched = handle === undefined;
   if (handle === undefined) {
-    const sameSubject = (await lane.composers()).filter((c) => c.subject === facts.subject);
+    const listed = await (opts.composers ?? (() => lane.composers()))();
+    const sameSubject = listed.filter((c) => c.subject === facts.subject);
     // Null only when nothing is open under this subject at all.
     if (sameSubject.length === 0) return null;
     const hidden = sameSubject.filter(isHidden);

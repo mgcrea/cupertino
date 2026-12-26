@@ -184,7 +184,8 @@ you. Two independent controls:
   registered — they are invisible to the model, not merely refused.
 - `APPLE_MAIL_ACCOUNTS` restricts which accounts are visible at all. This is the _read_-side
   control, and `ALLOW_WRITES` does not cover it. It is enforced in one place, so no query path can
-  escape it.
+  escape it. That covers the drafts open in Mail too: a compose window from another account, or
+  whose From cannot be read, is counted and not shown.
 
 Once implemented, sending will default to leaving a **draft** open for review; actually sending
 requires both `ALLOW_WRITES` and an explicit `confirm: true`.

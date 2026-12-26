@@ -260,6 +260,8 @@ export class AppleMailClient {
 
   #located: LocateResult | null = null;
   #indexError: string | null = null;
+  /** The composer handles this server has given out, for `#editComposerDirectly`. */
+  readonly #given = new Set<string>();
   /**
    * The one attempt at opening the index, shared by every caller. A boolean
    * set before the first `await` let a second caller arriving while `locate()`
@@ -1976,6 +1978,10 @@ export class AppleMailClient {
         }
       } else {
         const edited = await reviseDraftInPlace(lane, facts, {
+          // An excluded account's window under the same subject is not this draft, and its text
+          // is not to be quoted in a refusal.
+          composers: async () =>
+            (await this.#composersIn(lane)).filter((c) => c.standing !== "excluded"),
           body: opts.body,
           edits: opts.edits,
           attachments,
@@ -2005,7 +2011,7 @@ export class AppleMailClient {
           attachments,
         },
       );
-      return released(lane, rebuilt);
+      return released(lane, this.#give(rebuilt));
     }
 
     // No accessibility lane from here on. Recreating writes a body, so with
@@ -2101,8 +2107,36 @@ export class AppleMailClient {
         hint: MailAxLane.nothingWritten,
       };
     }
-    const open = await lane.composers();
+    const all = await this.#composersIn(lane);
+    // One whose From cannot be read now (a tab Mail is not showing) is edited only by a handle
+    // this server gave out. Handles are numbered, so any other is a guess.
+    const open = all.filter(
+      (c) =>
+        c.standing === "admitted" ||
+        (c.standing === "unknown" && c.composer === handle && this.#given.has(handle)),
+    );
+    const withheld = all.length - open.length;
     let chosen = handle;
+    if (
+      withheld > 0 &&
+      (chosen === undefined
+        ? open.length === 0
+        : all.some((c) => c.composer === chosen) && !open.some((c) => c.composer === chosen))
+    ) {
+      return {
+        replaced: false,
+        degraded: true,
+        method: "inPlace",
+        capability: "composer",
+        reason:
+          (chosen === undefined
+            ? "The compose windows open in Mail are"
+            : `The composer ${chosen} is`) +
+          " from an account APPLE_MAIL_ACCOUNTS leaves out, or one that could not be read. " +
+          "Nothing was changed.",
+        hint: "Only the person can change which accounts are visible, in Cupertino's settings.",
+      };
+    }
     if (chosen === undefined) {
       if (open.length === 0) {
         return {
@@ -2142,7 +2176,7 @@ export class AppleMailClient {
         method: "inPlace",
         capability: "identity",
         reason:
-          `The composer ${chosen} ("${named.subject}") is a tab whose window Mail rebuilt since ` +
+          `The composer ${chosen}${named.standing === "admitted" ? ` ("${named.subject}")` : ""} is a tab whose window Mail rebuilt since ` +
           "it was listed, so its handle was re-bound to the tab carrying its title, which may " +
           "be another draft. Nothing was changed.",
         hint:
@@ -2219,20 +2253,30 @@ export class AppleMailClient {
       };
     }
 
-    const composers = await this.#ax.composers(opts.quoteChars);
+    const all = await this.#composersIn(this.#ax, opts.quoteChars);
+    const composers = all.filter((c) => c.standing === "admitted");
+    const withheld = all.length - composers.length;
     const index = composers.length > 0 ? await this.index() : null;
     const drafts = [];
-    for (const composer of composers) {
+    for (const { standing: _, ...composer } of composers) {
+      this.#given.add(composer.composer);
       drafts.push({
         ...composer,
         savedDrafts: index ? await this.#savedDrafts(composer.subject) : null,
       });
     }
+    const others =
+      withheld === 0
+        ? ""
+        : `${withheld} other compose window${withheld === 1 ? " is" : "s are"} open and not ` +
+          "shown: from an account APPLE_MAIL_ACCOUNTS leaves out, or one that could not be " +
+          "read, as for a tab Mail is not showing.";
     return {
       drafts,
+      ...(withheld > 0 ? { withheld } : {}),
       note:
         composers.length === 0
-          ? "No compose window is open in Mail."
+          ? others || "No compose window is open in Mail."
           : "`composer` is the window's handle, which apple_mail_update_draft takes to edit that " +
             "window directly. Recipients are the names Mail shows in the window, not addresses — read a saved " +
             "draft with apple_mail_get_message for those. `savedDrafts` are the copies Mail has " +
@@ -2261,8 +2305,22 @@ export class AppleMailClient {
                 "from `savedDrafts`, which checks its text; after that verified edit, list " +
                 "again and the handle edits on its own."
               : "") +
-            (index ? "" : " `savedDrafts` is null because the search index cannot be read."),
+            (index ? "" : " `savedDrafts` is null because the search index cannot be read.") +
+            (others ? ` ${others}` : ""),
     };
+  }
+
+  /** Every compose window open, with where its account stands: see `senderStandings`. */
+  async #composersIn(lane: MailAxLane, quoteChars?: number) {
+    const all = await lane.composers(quoteChars);
+    const standings = await this.mailboxes.senderStandings(all.map((c) => c.from));
+    return all.map((c, at) => ({ ...c, standing: standings[at] ?? "unknown" }));
+  }
+
+  /** Notes the window a draft of ours was left in, so its handle is known later. */
+  #give<T extends Record<string, unknown>>(result: T): T {
+    if (typeof result["composer"] === "string") this.#given.add(result["composer"]);
+    return result;
   }
 
   /** Drafts-mailbox messages carrying exactly this subject, newest first. */
@@ -2311,7 +2369,7 @@ export class AppleMailClient {
     const native =
       opts.subject.trim() !== "" || (!opts.sendNow && (opts.body !== "" || attachments.length > 0));
     if (this.#ax && native) {
-      return composeNatively(this.#ax, this.runner, {
+      const made = await composeNatively(this.#ax, this.runner, {
         mode: "new",
         accountUuid: account?.id ?? null,
         subject: opts.subject,
@@ -2323,6 +2381,7 @@ export class AppleMailClient {
         attachments,
         sendNow: opts.sendNow,
       });
+      return this.#give(made);
     }
     return this.runner.run(SEND_MESSAGE, {
       senderAddress: account?.emailAddresses[0] ?? null,
@@ -2367,7 +2426,7 @@ export class AppleMailClient {
     // artifacts that have to work with no Cupertino on the machine — the
     // difference a person sees is that the native path needs ONE grant where
     // the other needs two.
-    if (this.#ax) return composeNatively(this.#ax, this.runner, params);
+    if (this.#ax) return this.#give(await composeNatively(this.#ax, this.runner, params));
     return this.runner.run(REPLY_OR_FORWARD, {
       ...params,
       handBack: this.config.handBackAfterDraft,
