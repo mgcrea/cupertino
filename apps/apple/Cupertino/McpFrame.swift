@@ -21,10 +21,7 @@ nonisolated struct McpFrame {
     guard let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else {
       return McpFrame(kind: .unparsed, id: nil, method: nil, params: nil, isError: false)
     }
-    let id = object["id"].flatMap {
-      try? JSONSerialization.data(
-        withJSONObject: $0, options: [.fragmentsAllowed, .withoutEscapingSlashes])
-    }
+    let id = object["id"].flatMap(wireID)
     if let method = object["method"] as? String {
       return McpFrame(
         kind: id == nil ? .notification : .request, id: id, method: method,
@@ -35,6 +32,12 @@ nonisolated struct McpFrame {
         kind: .response, id: id, method: nil, params: nil, isError: object["error"] != nil)
     }
     return McpFrame(kind: .unparsed, id: id, method: nil, params: nil, isError: false)
+  }
+
+  /// An id as `id` holds it, for one named elsewhere: a cancel's `requestId`.
+  static func wireID(_ value: Any) -> Data? {
+    try? JSONSerialization.data(
+      withJSONObject: value, options: [.fragmentsAllowed, .withoutEscapingSlashes])
   }
 
   /// A stable serialisation of `value`: sorted keys, slashes left alone, and

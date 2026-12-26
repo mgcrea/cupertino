@@ -2648,7 +2648,7 @@ struct UnitCheck {
           + String(decoding: request(4), as: UTF8.self) + "]")
       let batched = router.post(batch, stream: 10)
       var batchLines: [Data] = []
-      if case .stream(let lines) = batched { batchLines = lines }
+      if case .stream(let lines, _) = batched { batchLines = lines }
       let third = router.fromChild(response(3))
       let fourth = router.fromChild(response(4))
       check(
@@ -2663,7 +2663,7 @@ struct UnitCheck {
       )
       let mixed = router.post(slashed, stream: 11)
       var mixedLines: [Data] = []
-      if case .stream(let lines) = mixed { mixedLines = lines }
+      if case .stream(let lines, _) = mixed { mixedLines = lines }
       check(
         "a mixed batch streams, and its notification goes to the child too",
         mixedLines.count == 2 && (object(mixedLines[0])?["id"] as? Int) == 5
@@ -2680,7 +2680,7 @@ struct UnitCheck {
       let pretty = data(
         "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 6,\n  \"method\": \"tools/list\"\n}\r\n")
       var prettyLines: [Data] = []
-      if case .stream(let lines) = router.post(pretty, stream: 13) { prettyLines = lines }
+      if case .stream(let lines, _) = router.post(pretty, stream: 13) { prettyLines = lines }
       check(
         "a body written over several lines reaches the child as one",
         prettyLines.count == 1 && !prettyLines[0].contains(UInt8(ascii: "\n"))
@@ -2801,6 +2801,60 @@ struct UnitCheck {
         "a duplicate response is dropped, never sent on the GET stream",
         firstAnswer == [.toStream(7, response(50)), .closeStream(7)]
           && twice.fromChild(response(50)) == [.dropped])
+
+      // The SDK answers a cancelled request with nothing, so its stream has no
+      // response left to end it.
+      func cancel(_ id: String) -> Data {
+        data(
+          #"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":\#(id)}}"#)
+      }
+      var cancelling = HTTPSessionRouter(id: SessionID.mint())
+      _ = cancelling.post(request(60, "tools/call", token: #""p60""#), stream: 7)
+      check(
+        "a cancel ends the stream of the request it names, once the child has it",
+        cancelling.post(cancel("60"), stream: 8)
+          == .accepted(lines: [cancel("60")], closing: [7]) && cancelling.openPosts.isEmpty)
+      check(
+        "and an answer that comes all the same is dropped, its progress too",
+        cancelling.fromChild(progress(#""p60""#)) == [.dropped]
+          && cancelling.fromChild(response(60)) == [.dropped])
+      check(
+        "and the id is free again",
+        cancelling.post(request(60), stream: 9) == .stream(lines: [request(60)]))
+      check(
+        "a cancel naming nothing pending ends nothing, a string id kept apart from a number",
+        cancelling.post(cancel("61"), stream: 10) == .accepted(lines: [cancel("61")])
+          && cancelling.post(cancel(#""60""#), stream: 10)
+            == .accepted(lines: [cancel(#""60""#)])
+          && cancelling.openPosts == [9])
+      _ = cancelling.fromChild(response(60))
+      _ = cancelling.post(batch, stream: 11)
+      check(
+        "a cancel of one of a batch leaves its stream open for the other",
+        cancelling.post(cancel("3"), stream: 12) == .accepted(lines: [cancel("3")])
+          && cancelling.fromChild(response(4)) == [.toStream(11, response(4)), .closeStream(11)])
+
+      var ending = HTTPSessionRouter(id: SessionID.mint())
+      ending.openGet(stream: 1)
+      _ = ending.post(request(70), stream: 7)
+      _ = ending.post(data(#"{"jsonrpc":"2.0","id":"a","method":"tools/list"}"#), stream: 8)
+      var endings: [Int: [String: Any]] = [:]
+      var closed: [Int] = []
+      for delivery in ending.endAll() {
+        switch delivery {
+        case .toStream(let stream, let line): endings[stream] = object(line)
+        case .closeStream(let stream): closed.append(stream)
+        case .dropped: break
+        }
+      }
+      check(
+        "a session that ends answers what it still owed with an error, then closes",
+        (endings[7]?["id"] as? Int) == 70 && (endings[8]?["id"] as? String) == "a"
+          && endings.count == 2
+          && endings.values.allSatisfy {
+            (($0["error"] as? [String: Any])?["code"] as? Int) == -32000 && $0["result"] == nil
+          }
+          && closed.sorted() == [7, 8] && ending.openPosts.isEmpty && ending.endAll().isEmpty)
 
       let minted = SessionID.mint()
       let hex = Set("0123456789abcdef")

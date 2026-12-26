@@ -1835,13 +1835,37 @@ struct HostCheck {
       let read = pid.map { Stub.lines(of: $0, count: 4, within: 5).last } == slow
       writes(false)
       ServerHost.shared.settingsChanged()
+      // The error first: a stream that only ends leaves the client's call
+      // running until its own timeout.
+      var answer: [String: Any]?
+      if case .message(let line) = session.probe.event(within: 5) {
+        answer = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any]
+      }
       let ended = session.probe.event(within: 5) == .ended
       check(
-        "HTTP: narrowed setting ends open POST streams",
-        streaming && read && ended)
+        "HTTP: narrowed setting answers open POST streams with an error and ends them",
+        streaming && read && (answer?["id"] as? Int) == 10 && answer?["error"] != nil && ended)
       writes(true)
     } else {
       check("HTTP: narrowed setting ends open POST streams (could not open one)", false)
+    }
+
+    if let session = HTTPMCP(port: httpPort), session.open(),
+      let canceller = HTTPMCP(port: httpPort)
+    {
+      canceller.id = session.id
+      let slow =
+        #"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"stub_echo","arguments":{"delayMs":20000}}}"#
+      session.probe.request("POST", "/s/mail", headers: session.headers, body: Data(slow.utf8))
+      let streaming = session.probe.head(within: 5) == 200
+      let cancelled = canceller.post(
+        #"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":10}}"#)
+      check(
+        "HTTP: a cancelled call's stream ends",
+        streaming && cancelled.status == 202 && session.probe.event(within: 5) == .ended)
+      _ = canceller.delete()
+    } else {
+      check("HTTP: a cancelled call's stream ends (could not open one)", false)
     }
 
     HTTPListener.getCloseGrace = 1
