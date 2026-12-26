@@ -1379,6 +1379,9 @@ enum ClientWiring {
   /// every session opened there a tool list nobody had asked for. Forgetting a
   /// folder and unwiring it are still two things — the list is a convenience and
   /// the file is the fact — but now both are possible.
+  ///
+  /// Claude Code's HTTP token is revoked with the last entry that carried it, as
+  /// `unwire(_:)` does for the user scope.
   @discardableResult
   static func unwire(folder: URL, scope: ProjectScope) throws -> ClientWiringMerge.WriteOutcome {
     switch scope {
@@ -1390,9 +1393,19 @@ enum ClientWiring {
       }
     case .local:
       guard FileManager.default.fileExists(atPath: claudeCodeConfig.path) else { return .unchanged }
-      return try mergeWrite(into: claudeCodeConfig, newFileMode: 0o600) { root in
+      let held = ClientWiringMerge.holdsToken(try? WiringFile.readJSON(claudeCodeConfig))
+      let outcome = try mergeWrite(into: claudeCodeConfig, newFileMode: 0o600) { root in
         ClientWiringMerge.unmergedFromLocalScope(from: root, folder: folder.path)
       }
+      // The last entry holding the token went with this folder. The client's own
+      // Remove kept the token for the folder's sake, and is disabled now that
+      // the user scope is empty, so nothing else would revoke it.
+      if held, let root = try? WiringFile.readJSON(claudeCodeConfig),
+        !ClientWiringMerge.holdsToken(root)
+      {
+        revokeToken(of: claudeCode)
+      }
+      return outcome
     }
   }
 
