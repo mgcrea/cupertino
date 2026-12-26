@@ -1014,7 +1014,14 @@ export class AppleMailClient {
     };
   }
 
-  async threadOf(ref: string, limit: number): Promise<MessageSummary[] | null> {
+  /**
+   * The conversation a message is in, oldest first. Past `limit` it is the oldest messages that
+   * go, since a thread is read for where it stands; `total` is how many there were.
+   */
+  async threadOf(
+    ref: string,
+    limit: number,
+  ): Promise<{ total: number; messages: MessageSummary[] } | null> {
     const decoded = decodeRef(ref);
     await this.#admitRefs([decoded]);
     const index = await this.index();
@@ -1024,7 +1031,7 @@ export class AppleMailClient {
     let conversationId: number | null;
     if (this.mailboxes.restricted) {
       const row = index.byRowid(decoded.id);
-      if (!row) return [];
+      if (!row) return { total: 0, messages: [] };
       if (!(await this.mailboxes.admitsIndexUrl(row.mailboxUrl))) {
         throw new PreconditionError(
           `Message ref "${ref}" names a message outside the accounts APPLE_MAIL_ACCOUNTS admits.`,
@@ -1034,12 +1041,14 @@ export class AppleMailClient {
     } else {
       conversationId = index.conversationOf(decoded.id);
     }
-    if (conversationId === null) return [];
+    if (conversationId === null) return { total: 0, messages: [] };
     const byUrl = this.#byUrl(await this.mailboxLookup());
-    return index
-      .thread(conversationId, limit)
+    // Cut after the rows no visible mailbox holds are dropped, so they take no one's place.
+    const messages = index
+      .thread(conversationId)
       .map((r) => this.#rowToSummary(r, byUrl))
       .filter((m): m is MessageSummary => m !== null);
+    return { total: messages.length, messages: messages.slice(-limit) };
   }
 
   #rowToSummary(row: MessageRow, byUrl: Map<string, MailboxEntry>): MessageSummary | null {

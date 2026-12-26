@@ -233,6 +233,7 @@ describe("threading with an allowlist", () => {
 
   it("returns only the admitted account's messages of a thread", async () => {
     const thread = await client().threadOf(ref(WORK, 10), 10);
-    expect(thread?.map((m) => m.ref)).toEqual([ref(WORK, 10)]);
+    expect(thread?.messages.map((m) => m.ref)).toEqual([ref(WORK, 10)]);
+    expect(thread?.total).toBe(1);
   });
 });
