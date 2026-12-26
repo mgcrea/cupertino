@@ -542,7 +542,7 @@ export class EnvelopeIndex {
   }
 
   /** Every message in one conversation, oldest first. */
-  thread(conversationId: number, limit: number): MessageRow[] {
+  thread(conversationId: number): MessageRow[] {
     if (!this.caps.has.conversationId) return [];
     const subjectExpr = this.caps.has.subjectPrefix
       ? "COALESCE(m.subject_prefix, '') || COALESCE(s.subject, '')"
@@ -557,9 +557,9 @@ export class EnvelopeIndex {
           `FROM messages m JOIN mailboxes mb ON mb.ROWID = m.mailbox ` +
           `LEFT JOIN subjects s ON s.ROWID = m.subject ` +
           `LEFT JOIN addresses a ON a.ROWID = m.sender ` +
-          `WHERE m.deleted = 0 AND m.conversation_id = ? ORDER BY m.date_received ASC LIMIT ?`,
+          `WHERE m.deleted = 0 AND m.conversation_id = ? ORDER BY m.date_received ASC, m.ROWID ASC`,
       )
-      .all(conversationId, limit) as Record<string, unknown>[];
+      .all(conversationId) as Record<string, unknown>[];
     return rows.map((r) => ({
       rowid: Number(r.rowid),
       mailboxUrl: String(r.mailboxUrl),

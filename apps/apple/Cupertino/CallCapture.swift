@@ -150,6 +150,12 @@ nonisolated enum CallCapture {
     return encode(redact(inner, content: content))
   }
 
+  /// What stands for the arguments of a call too large to keep.
+  static func oversized(bytes: Int, mode: Mode) -> String? {
+    guard mode >= .arguments else { return nil }
+    return String(format: "«%.1f MB, too large to record»", Double(bytes) / 1_048_576)
+  }
+
   /// What came back, or nil if nothing should be kept.
   ///
   /// An `error` frame and an `isError` result are both kept: a failure is what
@@ -400,6 +406,9 @@ nonisolated enum CallCapture {
 ///
 /// Here rather than beside its callers so `make unit` can compile it: that bug
 /// is exactly the kind a test holds still, and it needs no app to reproduce.
+///
+/// A frame past the limit is not handed over as a line. What it was is, by
+/// `takeOutlines`.
 nonisolated struct FrameSplitter {
   /// The tail of a chunk that ended mid-line.
   private var pending = Data()
@@ -422,13 +431,30 @@ nonisolated struct FrameSplitter {
   /// holding on to for a reader that is not collecting.
   private let retain = 4096
 
-  init(limit: Int = 1 << 20) { self.limit = limit }
+  /// The frame `lines` gave up on, while the rest of it goes by.
+  private var outline: FrameOutline?
+  private var outlines: [FrameOutline] = []
+
+  /// Whether a frame past the limit is outlined, for a caller that takes the
+  /// outlines. Without it one is only dropped, and costs nothing to pass over.
+  private let outlining: Bool
+
+  init(limit: Int = 1 << 20, outlining: Bool = false) {
+    self.limit = limit
+    self.outlining = outlining
+  }
 
   /// Every complete line in what has arrived so far.
   mutating func lines(_ chunk: Data) -> [Data] {
     var chunk = chunk
     if discarding {
-      guard let newline = chunk.firstIndex(of: UInt8(ascii: "\n")) else { return [] }
+      guard let newline = chunk.firstIndex(of: UInt8(ascii: "\n")) else {
+        outline?.read(chunk)
+        return []
+      }
+      outline?.read(chunk[..<newline])
+      if let outline { outlines.append(outline) }
+      outline = nil
       chunk = Data(chunk[chunk.index(after: newline)...])
       discarding = false
     }
@@ -436,6 +462,11 @@ nonisolated struct FrameSplitter {
     pending.append(chunk)
     guard let lastNewline = pending.lastIndex(of: UInt8(ascii: "\n")) else {
       if pending.count > limit {
+        if outlining {
+          var dropped = FrameOutline()
+          dropped.read(pending)
+          outline = dropped
+        }
         pending.removeAll(keepingCapacity: false)
         // The rest of that frame is not a frame either, and must not be held by
         // `skip` as if it were the head of one.
@@ -448,6 +479,12 @@ nonisolated struct FrameSplitter {
     return complete.split(separator: UInt8(ascii: "\n")).filter { !$0.isEmpty }.map { Data($0) }
   }
 
+  /// The frames past the limit that have ended since this was last asked.
+  mutating func takeOutlines() -> [FrameOutline] {
+    defer { outlines.removeAll() }
+    return outlines
+  }
+
   /// Account for a chunk without collecting what is in it.
   ///
   /// For a caller that only sometimes wants the lines — `RequestObserver`
@@ -458,6 +495,7 @@ nonisolated struct FrameSplitter {
   /// never seen. Skipping still has to know where frames end; it just does not
   /// keep them.
   mutating func skip(_ chunk: Data) {
+    outline = nil
     guard let lastNewline = chunk.lastIndex(of: UInt8(ascii: "\n")) else {
       // A small chunk that starts a frame at a boundary, or carries on a head this
       // method kept, is held: a tiny read holding only the head of a push frame
@@ -485,6 +523,120 @@ nonisolated struct FrameSplitter {
       pending.removeAll(keepingCapacity: false)
       discarding = true
     }
+  }
+}
+
+/// Which call a frame too large to keep was: its method, its id, and the tool,
+/// prompt or resource it named. Read byte by byte as the frame goes by, so what
+/// it holds is a few hundred bytes however large the frame is.
+///
+/// By position rather than by searching for `"name":`, because that text can be
+/// in the arguments, which are whatever the caller sent, and the name itself can
+/// come after them.
+nonisolated struct FrameOutline {
+  private(set) var bytes = 0
+  private var found: [[String]: Any] = [:]
+
+  /// How deep a wanted value sits: `params.arguments.name`, a dispatcher's tool.
+  private static let deepest = 3
+  private static let wanted: Set<[String]> = [
+    ["method"], ["id"], ["params", "name"], ["params", "uri"], ["params", "arguments", "name"],
+  ]
+  /// Past this a value is no name, and is dropped rather than kept.
+  private static let longest = 512
+
+  private var depth = 0
+  /// The key being read at each of the first levels; nil inside an array.
+  private var keys = [String?](repeating: nil, count: deepest + 1)
+  private var inObject = [Bool](repeating: false, count: deepest + 1)
+  private var wantsKey = false
+  private var inString = false
+  private var escaped = false
+  /// The string or number being read, as its JSON text.
+  private var token: [UInt8] = []
+
+  mutating func read(_ chunk: Data) {
+    bytes += chunk.count
+    for byte in chunk { take(byte) }
+  }
+
+  /// The frame without its arguments, as a line `RequestObserver.note` reads
+  /// like any other.
+  var frame: Data {
+    var arguments: [String: Any] = [:]
+    arguments["name"] = found[["params", "arguments", "name"]]
+    var params: [String: Any] = ["arguments": arguments]
+    params["name"] = found[["params", "name"]]
+    params["uri"] = found[["params", "uri"]]
+    var object: [String: Any] = ["params": params]
+    object["method"] = found[["method"]]
+    object["id"] = found[["id"]]
+    return (try? JSONSerialization.data(withJSONObject: object)) ?? Data("{}".utf8)
+  }
+
+  private mutating func take(_ byte: UInt8) {
+    if inString {
+      keep(byte)
+      if escaped {
+        escaped = false
+      } else if byte == UInt8(ascii: "\\") {
+        escaped = true
+      } else if byte == UInt8(ascii: "\"") {
+        inString = false
+        if wantsKey { nameKey() } else { store() }
+      }
+      return
+    }
+    switch byte {
+    case UInt8(ascii: "\""):
+      token.removeAll(keepingCapacity: true)
+      keep(byte)
+      inString = true
+    case UInt8(ascii: "{"), UInt8(ascii: "["):
+      depth += 1
+      wantsKey = byte == UInt8(ascii: "{")
+      if depth <= Self.deepest {
+        inObject[depth] = wantsKey
+        keys[depth] = nil
+      }
+    case UInt8(ascii: "}"), UInt8(ascii: "]"):
+      store()
+      depth = max(0, depth - 1)
+      wantsKey = false
+    case UInt8(ascii: ","):
+      store()
+      wantsKey = (1...Self.deepest).contains(depth) && inObject[depth]
+    case UInt8(ascii: ":"):
+      wantsKey = false
+      token.removeAll(keepingCapacity: true)
+    case UInt8(ascii: " "), UInt8(ascii: "\t"), UInt8(ascii: "\r"):
+      break
+    default:
+      keep(byte)
+    }
+  }
+
+  private mutating func keep(_ byte: UInt8) {
+    if token.count <= Self.longest { token.append(byte) }
+  }
+
+  private mutating func nameKey() {
+    if (1...Self.deepest).contains(depth) { keys[depth] = value() as? String }
+    token.removeAll(keepingCapacity: true)
+  }
+
+  /// Keep the value just read, if it is one of the few that say what the call was.
+  private mutating func store() {
+    defer { token.removeAll(keepingCapacity: true) }
+    guard !token.isEmpty, (1...Self.deepest).contains(depth) else { return }
+    let path = keys[1...depth].compactMap { $0 }
+    guard path.count == depth, Self.wanted.contains(path), let value = value() else { return }
+    found[path] = value
+  }
+
+  private func value() -> Any? {
+    guard token.count <= Self.longest else { return nil }
+    return try? JSONSerialization.jsonObject(with: Data(token), options: .fragmentsAllowed)
   }
 }
 

@@ -1240,6 +1240,22 @@ struct HostCheck {
         to: SpawnConfig(surface: "messages", enabled: true, allowWrites: true, gates: []))
         == "allowCodes switched off")
 
+    // A gate's text is a setting too: Safari's cookie gate lists the sites a
+    // server may read, and it reads the list once, like the rest.
+    func cookies(_ sites: String) -> SpawnConfig {
+      SpawnConfig(
+        surface: "safari", enabled: true, allowWrites: true, gates: ["allowCookies"],
+        values: sites.isEmpty ? [:] : ["COOKIE_HOSTS": sites])
+    }
+    let twoSites = cookies("yahoo.com, example.org")
+    check(
+      "a site removed from a gate's list is a narrowing", twoSites.exceeds(cookies("yahoo.com")))
+    check("so is the whole list emptied", twoSites.exceeds(cookies("")))
+    check("a site added is not", !cookies("yahoo.com").exceeds(twoSites))
+    check(
+      "nor is the same list in another order, case or spacing",
+      !twoSites.exceeds(cookies("Example.org,yahoo.com,")))
+
     // ─── a node session whose server waits for a call ───────────────────────
     //
     // Through the real socket and `serve`, as a wired client: `run` answers the
@@ -1340,6 +1356,29 @@ struct HostCheck {
       Thread.sleep(forTimeInterval: 0.2)
     } else {
       check("first session spawns and answers (could not connect)", false)
+    }
+
+    // Over the 1 MiB a frame may be to be kept whole. It ran and left no trace.
+    if let client = Client(handshake: wired) {
+      _ = open(client)
+      client.send(Frames.call(3, text: String(repeating: "x", count: 1_600_000)))
+      let answered = client.result(for: 3, within: 10) != nil
+      let rows = polled(
+        within: 5,
+        {
+          MainActor.assumeIsolated {
+            LogStore.shared.entries.filter {
+              $0.text == "stub_echo" && $0.arguments?.contains("too large") == true
+            }.map { $0.arguments ?? "" }
+          }
+        }, until: { !$0.isEmpty })
+      check(
+        "a call over 1 MiB is answered, and recorded with its size for arguments",
+        answered && rows == ["«1.5 MB, too large to record»"])
+      client.hangUp()
+      Thread.sleep(forTimeInterval: 0.2)
+    } else {
+      check("a call over 1 MiB is recorded (could not connect)", false)
     }
 
     // Marked before connecting, so the lines after it are this session's whole life.
@@ -1773,6 +1812,48 @@ struct HostCheck {
         restarted && stale == 404 && fresh?.open() == true && fresh?.id != session.id)
     } else {
       check("HTTP: restart gives 404 then a fresh session works (could not open one)", false)
+    }
+
+    // Stopping, which is also quitting and moving the port, with calls waiting.
+    let slowCall =
+      #"{"jsonrpc":"2.0","id":30,"method":"tools/call","params":{"name":"stub_echo","arguments":{"delayMs":20000}}}"#
+    if let session = HTTPMCP(port: httpPort), session.open() {
+      session.probe.request("POST", "/s/mail", headers: session.headers, body: Data(slowCall.utf8))
+      let streaming = session.probe.head(within: 5) == 200
+      let began = Date()
+      http?.stop()
+      let took = Date().timeIntervalSince(began)
+      var answer: [String: Any]?
+      if case .message(let line) = session.probe.event(within: 2) {
+        answer = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any]
+      }
+      let code = (answer?["error"] as? [String: Any])?["code"] as? Int
+      check(
+        "HTTP: stopping answers a waiting call with an error before it closes",
+        streaming && (answer?["id"] as? Int) == 30 && code == -32000
+          && session.probe.event(within: 2) == .ended)
+      check("HTTP: and at once when the client reads (\(Int(took * 1000)) ms)", took < 0.4)
+      try? http?.start()
+    } else {
+      check("HTTP: stopping answers a waiting call (could not open one)", false)
+    }
+
+    // A client that asks for a lot and reads nothing: the answer fills the
+    // socket, and the write of it blocks.
+    if let session = HTTPMCP(port: httpPort), session.open() {
+      let large =
+        #"{"jsonrpc":"2.0","id":31,"method":"tools/call","params":{"name":"stub_echo","arguments":{"replyBytes":33554432}}}"#
+      session.probe.request("POST", "/s/mail", headers: session.headers, body: Data(large.utf8))
+      Thread.sleep(forTimeInterval: 2)
+      let began = Date()
+      http?.stop()
+      let took = Date().timeIntervalSince(began)
+      check(
+        "HTTP: and a client that reads nothing holds it up half a second at most "
+          + "(\(Int(took * 1000)) ms)", took > 0.4 && took < 1)
+      try? http?.start()
+    } else {
+      check("HTTP: a client that reads nothing (could not open one)", false)
     }
 
     if let session = HTTPMCP(port: httpPort), let pid = started(session) {

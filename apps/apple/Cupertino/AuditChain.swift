@@ -162,8 +162,19 @@ nonisolated enum AuditChain {
     return out + "\""
   }
 
-  static func digest(_ text: String) -> String {
-    SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+  static func digest(_ text: String) -> String { digest(Data(text.utf8)) }
+
+  static func digest(_ bytes: Data) -> String {
+    SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+  }
+
+  /// A segment file's lines. Each is decoded on its own, so a write cut inside a
+  /// character costs that line and not the file: it comes back as a line no
+  /// record can be, which `verify` reports as unreadable.
+  static func lines(of file: Data) -> [String] {
+    file.split(separator: UInt8(ascii: "\n")).map {
+      String(data: Data($0), encoding: .utf8) ?? "\u{FFFD}"
+    }
   }
 
   /// Seal a record: compute its hash from its own fields and `prev`.

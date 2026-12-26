@@ -286,7 +286,9 @@ export const registerActionTools = (server: McpServer, client: AppleSafariClient
           "Only the tab whose page_elements handed out the id can run it; `clicked` echoes that " +
           "id, so the result names the page load that acted. `label` names the element as it " +
           'was clicked; `labelAfter`, when present, is what it reads now ("Submitting…"), the ' +
-          "page's own sign that the click registered.",
+          "page's own sign that the click registered. A disabled control is refused, not " +
+          "clicked. `markedDisabled: true` means the page only marks it so (aria-disabled): it " +
+          "was clicked, and may have done nothing.",
       ),
       inputSchema: z.object({ url: urlArg, elementId: elementIdArg }),
       annotations: { readOnlyHint: false, idempotentHint: false, openWorldHint: true },

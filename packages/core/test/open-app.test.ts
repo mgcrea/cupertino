@@ -133,6 +133,19 @@ describe("createAppOpener", () => {
     expect(app.open).toHaveBeenCalledTimes(2);
   });
 
+  it("starts no cooldown when it could not even look, since nothing was opened", async () => {
+    const app = fakeApp();
+    const look = app.state;
+    app.state = () => {
+      throw new Error("osascript timed out");
+    };
+    await expect(app.opener()).rejects.toThrow("osascript timed out");
+    expect(app.open).not.toHaveBeenCalled();
+    app.state = look;
+    await app.opener();
+    expect(app.open).toHaveBeenCalledTimes(1);
+  });
+
   it("opens it again after a good opening and a quit, with no cooldown", async () => {
     const app = fakeApp();
     await app.opener();

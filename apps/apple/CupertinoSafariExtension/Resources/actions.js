@@ -126,11 +126,19 @@
    * Store" and "Shopify POS" are checkboxes disabled by the radio above them;
    * the enumeration showed their label links and not the boxes, so the form
    * could not be read without falling back to Accessibility. A disabled control
-   * is reported and marked instead — clicking one does nothing, which is the
-   * same thing a person gets.
+   * is reported and marked instead.
    */
   function isDisabled(el) {
-    return el.disabled === true || el.getAttribute("aria-disabled") === "true";
+    return isInert(el) || el.getAttribute("aria-disabled") === "true";
+  }
+
+  /**
+   * Disabled as the browser means it, so that a click on it does nothing: by its
+   * own attribute, or by a fieldset around it, which only `:disabled` reports.
+   * `aria-disabled` is not that. It is the page's word, and the click still lands.
+   */
+  function isInert(el) {
+    return el.disabled === true || el.matches?.(":disabled") === true;
   }
 
   /**
@@ -603,11 +611,21 @@
     // when there is one, is worth saying too: it is the page answering.
     const before = label(el);
     const k = kind(el);
+    if (isInert(el)) {
+      throw new Error(
+        'Element "' +
+          id +
+          '" is disabled on the page, so it was not clicked: the browser ' +
+          "ignores a click on it. Something else on the page has to enable it first.",
+      );
+    }
     let shown = el;
     if (k === "radio" || k === "checkbox" || k === "option") {
       shown = controlHost(el, k);
       if (!shown || isDisabled(el)) throw new Error("This choice is hidden or disabled.");
     }
+    // Read before the click, which can be what clears it.
+    const marked = isDisabled(el);
     shown.scrollIntoView({ block: "center", behavior: "instant" });
     el.click();
     const after = el.isConnected ? label(el) : before;
@@ -616,6 +634,7 @@
       label: before,
       kind: kind(el),
       ...(after !== before ? { labelAfter: after } : {}),
+      ...(marked ? { markedDisabled: true } : {}),
     };
   }
 
@@ -795,7 +814,7 @@
           ", click it.",
       );
     }
-    if (el.disabled === true) {
+    if (isInert(el)) {
       throw new Error(
         'Element "' + id + '" is disabled on the page; a person could not type in it either.',
       );
@@ -812,19 +831,27 @@
       setValue(el, text);
       // A date, time or number input keeps "" in place of a value it cannot
       // parse, without a word: the answer would be `{filled}` over a field this
-      // had just emptied.
-      if (text !== "" && el.value === "") {
+      // had just emptied. A colour or a slider keeps a value of its own instead.
+      const type = String(el.type || "").toLowerCase();
+      if (!tookValue(el, type, text)) {
         setValue(el, before);
-        const type = String(el.type || "").toLowerCase();
         throw new Error(
           'Element "' +
             id +
             '" did not take "' +
             text +
             '": ' +
-            (VALUE_FORMATS[type]
-              ? "a " + type + " field takes " + VALUE_FORMATS[type] + "."
-              : "the browser discarded it as not a valid value for this field.") +
+            (type === "range"
+              ? "a slider here takes a number from " +
+                (el.min || "0") +
+                " to " +
+                (el.max || "100") +
+                ", in steps of " +
+                (el.step || "1") +
+                "."
+              : VALUE_FORMATS[type]
+                ? "a " + type + " field takes " + VALUE_FORMATS[type] + "."
+                : "the browser discarded it as not a valid value for this field.") +
             " What it held is unchanged.",
         );
       }
@@ -836,6 +863,21 @@
       : { filled: id, label: label(el), chose };
   }
 
+  /**
+   * Whether the field now holds `text`, as far as the browser lets a script tell.
+   *
+   * A slider is compared as a number, since the browser writes `7.0` back as
+   * `7`. A colour is only known to be refused by the black it falls back to:
+   * browsers differ in the spellings they take, and rewrite the ones they do.
+   */
+  function tookValue(el, type, text) {
+    if (type === "range") return text.trim() !== "" && Number(text) === Number(el.value);
+    if (type === "color") {
+      return el.value !== "#000000" || /^(#000|#000000|black)$/i.test(text.trim());
+    }
+    return text === "" || el.value !== "";
+  }
+
   /** What the inputs that parse their value take, whatever format they show it in. */
   const VALUE_FORMATS = {
     date: "YYYY-MM-DD",
@@ -844,6 +886,7 @@
     month: "YYYY-MM",
     week: "YYYY-Www, such as 2026-W05",
     number: "a plain number, such as 1234.5",
+    color: "#rrggbb, such as #336699",
   };
 
   /**
@@ -881,7 +924,7 @@
     if (!Array.isArray(files) || files.length === 0) {
       throw new Error("No files to attach.");
     }
-    if (el.disabled === true) {
+    if (isInert(el)) {
       throw new Error(
         'Element "' + id + '" is disabled on the page; a person could not attach to it either.',
       );
@@ -1070,7 +1113,7 @@
    */
   function tabOrder() {
     const candidates = Array.from(document.querySelectorAll(FOCUSABLE)).filter((el) => {
-      if (el.disabled === true) return false;
+      if (isInert(el)) return false;
       if (typeof el.tabIndex === "number" && el.tabIndex < 0) return false;
       if (el.getAttribute?.("contenteditable") === "false") return false;
       return visible(el);

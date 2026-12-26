@@ -14,7 +14,8 @@
 //            disagree with what the host recorded.
 //
 // A `tools/call` whose arguments carry `delayMs` is answered that many
-// milliseconds late, so a check can hold a request open.
+// milliseconds late, so a check can hold a request open. One that carries
+// `replyBytes` is answered with a text that long, so a check can fill a socket.
 //
 // Exits on stdin EOF, as a real server does.
 
@@ -69,8 +70,12 @@ lines.on("line", (line) => {
     });
     return;
   }
-  const answer = message.method === skew ? { ...result, skewed: true } : result;
-  const delay = message.method === "tools/call" ? message.params?.arguments?.delayMs : undefined;
+  const call = message.method === "tools/call" ? message.params?.arguments : undefined;
+  let answer = message.method === skew ? { ...result, skewed: true } : result;
+  if (typeof call?.replyBytes === "number") {
+    answer = { content: [{ type: "text", text: "z".repeat(call.replyBytes) }] };
+  }
+  const delay = call?.delayMs;
   const reply = () => send({ result: answer, jsonrpc: "2.0", id: message.id });
   if (typeof delay === "number") setTimeout(reply, delay);
   else reply();

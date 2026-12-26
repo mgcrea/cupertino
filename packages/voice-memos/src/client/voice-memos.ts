@@ -81,6 +81,34 @@ export const SEGMENTS_PER_HIT = 3;
 /** Case and accents folded, so "cafe" finds "Café". */
 export const fold = (s: string): string => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 
+/** Folded for searching: every run of whitespace is one space, on both sides of the match. */
+const searchable = (s: string): string => fold(s).replace(/\s+/g, " ").trim();
+
+/**
+ * The first segments a match touches, at most `SEGMENTS_PER_HIT`. A segment ends at a pause or a
+ * length, not where a phrase does, so the text searched is the segments joined.
+ */
+const segmentsMatching = (segments: Segment[], needle: string): Segment[] => {
+  const spans: { segment: Segment; start: number; end: number }[] = [];
+  let text = "";
+  for (const segment of segments) {
+    const words = searchable(segment.text);
+    if (!words) continue;
+    if (text) text += " ";
+    spans.push({ segment, start: text.length, end: text.length + words.length });
+    text += words;
+  }
+  const found: Segment[] = [];
+  let at = text.indexOf(needle);
+  for (const { segment, start, end } of spans) {
+    // The first match that has not ended before this segment.
+    while (at !== -1 && at + needle.length <= start) at = text.indexOf(needle, at + 1);
+    if (at === -1 || found.length === SEGMENTS_PER_HIT) break;
+    if (at < end) found.push(segment);
+  }
+  return found;
+};
+
 const formatOf = (path: string): AudioFormat => {
   const ext = extname(path).toLowerCase();
   return ext === ".m4a" ? "m4a" : ext === ".qta" ? "qta" : "unknown";
@@ -274,7 +302,7 @@ export class VoiceMemosClient {
     transcriptsNotSearched: NotSearched;
     truncated?: string;
   } {
-    const needle = fold(q.query.trim());
+    const needle = searchable(q.query);
     if (!needle)
       return { hits: [], transcriptsNotSearched: { none: 0, unreadable: 0, noAudio: 0 } };
     const limit = Math.max(1, q.limit ?? DEFAULT_SEARCH_LIMIT);
@@ -284,14 +312,10 @@ export class VoiceMemosClient {
     const notSearched: NotSearched = { none: 0, unreadable: 0, noAudio: 0 };
     for (const row of this.store().listRecordings()) {
       if (!q.includeDeleted && row.deletedAt !== null) continue;
-      const title = row.title !== null && fold(row.title).includes(needle);
+      const title = row.title !== null && searchable(row.title).includes(needle);
       const transcript = this.#transcriptOf(row);
       const segments =
-        transcript.status === "ok"
-          ? transcript.segments
-              .filter((s) => fold(s.text).includes(needle))
-              .slice(0, SEGMENTS_PER_HIT)
-          : [];
+        transcript.status === "ok" ? segmentsMatching(transcript.segments, needle) : [];
       if (transcript.status === "none") notSearched.none += 1;
       else if (transcript.status === "unreadable") notSearched.unreadable += 1;
       else if (transcript.status === "no-audio") notSearched.noAudio += 1;

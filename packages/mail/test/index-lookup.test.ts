@@ -250,6 +250,17 @@ describe("summaries map each row to its own mailbox", () => {
     });
   });
 
+  it("threadOf keeps the newest messages of a thread past the limit, and says how many there are", async () => {
+    const { client } = ready();
+    const ref = (await client.searchMessages({ subject: "Alpha", limit: 1, offset: 0 }))
+      ?.messages[0]?.ref;
+    if (!ref) throw new Error("fixture message missing");
+    const whole = await client.threadOf(ref, 10);
+    const cut = await client.threadOf(ref, 2);
+    expect(cut?.total).toBe(3);
+    expect(cut?.messages).toEqual(whole?.messages.slice(1));
+  });
+
   it("threadOf maps a conversation spanning three mailboxes in one pass", async () => {
     const { client } = ready();
     const lookup = vi.spyOn(client, "mailboxLookup");
@@ -258,7 +269,8 @@ describe("summaries map each row to its own mailbox", () => {
     if (!ref) throw new Error("fixture message missing");
     lookup.mockClear();
     const thread = await client.threadOf(ref, 10);
-    expect(thread?.map((m) => decodeRef(m.ref).mailbox).toSorted()).toEqual([
+    expect(thread?.total).toBe(3);
+    expect(thread?.messages.map((m) => decodeRef(m.ref).mailbox).toSorted()).toEqual([
       "Archive",
       "INBOX",
       "INBOX",

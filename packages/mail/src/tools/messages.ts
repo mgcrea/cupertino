@@ -132,6 +132,7 @@ export const registerMessageTools = (
         "`savedDrafts`, the refs Mail autosaved under the same subject: read one with " +
         "apple_mail_get_message for recipient ADDRESSES, or pass it to apple_mail_update_draft " +
         "to rewrite or edit the body or add files in place. " +
+        "`withheld` counts windows left out because of APPLE_MAIL_ACCOUNTS. " +
         "Read-only: nothing is focused, typed or brought to the front. `degraded: true` means " +
         "the windows could not be read, which is NOT the same as no draft being open.",
       inputSchema: z.object({

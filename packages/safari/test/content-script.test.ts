@@ -703,12 +703,18 @@ describe("fill", () => {
   });
 
   /** A date, time or number input: the browser keeps "" in place of a value it cannot parse. */
-  const parsing = (type: string, initial: string, valid: RegExp, events: string[]) => {
+  const parsing = (
+    type: string,
+    initial: string,
+    keep: RegExp | ((v: string) => string),
+    events: string[],
+  ) => {
     const dom = { value: initial };
     const proto = {};
     Object.defineProperty(proto, "value", {
       get: () => dom.value,
-      set: (v: string) => void (dom.value = valid.test(v) ? v : ""),
+      set: (v: string) =>
+        void (dom.value = typeof keep === "function" ? keep(v) : keep.test(v) ? v : ""),
     });
     const node: Record<string, unknown> = Object.assign(Object.create(proto) as object, {
       ...el("input", { type }),
@@ -737,6 +743,45 @@ describe("fill", () => {
     expect(date.dom.value).toBe("2026-12-25");
     expect(runFill([date.node], "").ok).toBe(true);
     expect(date.dom.value).toBe("");
+  });
+
+  /** A colour or range input: the browser keeps a value of its own in place of one it cannot use. */
+  const swapping = (type: string, initial: string, keep: (v: string) => string) => {
+    const events: string[] = [];
+    const { node, dom } = parsing(type, initial, keep, events);
+    return { node: Object.assign(node, { min: "0", max: "10", step: "1" }), dom, events };
+  };
+  const color = () =>
+    swapping("color", "#336699", (v) => (/^#[0-9a-f]{6}$/i.test(v) ? v.toLowerCase() : "#000000"));
+  const range = () =>
+    swapping("range", "3", (v) => {
+      const n = v.trim() === "" ? Number.NaN : Number(v);
+      return String(Number.isNaN(n) ? 5 : Math.round(Math.min(10, Math.max(0, n))));
+    });
+
+  it.each([
+    ["a colour it cannot read", color, "blue-ish", "#rrggbb"],
+    ["a slider value that is no number", range, "loud", "0 to 10"],
+    ["a slider value past its end", range, "40", "0 to 10"],
+    ["an emptied slider, which cannot be empty", range, "", "0 to 10"],
+  ])("refuses %s, which the browser would swap for its own", (_, make, text, hint) => {
+    const field = make();
+    const before = field.dom.value;
+    const out = runFill([field.node], text);
+    expect(out.ok).toBe(false);
+    expect(out.error).toContain(hint);
+    expect(field.dom.value).toBe(before);
+    expect(field.events).toEqual([]);
+  });
+
+  it.each([
+    ["a colour", color, "#FF8800", "#ff8800"],
+    ["black", color, "#000000", "#000000"],
+    ["a slider", range, "7.0", "7"],
+  ])("fills %s it can use", (_, make, text, kept) => {
+    const field = make();
+    expect(runFill([field.node], text).ok).toBe(true);
+    expect(field.dom.value).toBe(kept);
   });
 
   const select = (events: string[], options: Record<string, unknown>[]) => ({
@@ -1220,6 +1265,42 @@ describe("element ids", () => {
     expect(run({ action: "click", elementId: disabled }).ok).toBe(false);
     expect(run({ action: "click", elementId }).ok).toBe(true);
     expect(calls).toEqual(["France"]);
+  });
+
+  /* A disabled fieldset disables what is in it, and only `:disabled` says so. */
+  it.each([
+    ["itself", { disabled: true }],
+    ["by its fieldset", { disabled: false, matches: (sel: string) => sel === ":disabled" }],
+  ])("refuses to click a button disabled %s, which the browser would ignore", (_how, off) => {
+    const clicks: string[] = [];
+    const { run } = page([
+      el(
+        "button",
+        {},
+        { innerText: "Pay", scrollIntoView: () => {}, click: () => clicks.push("Pay"), ...off },
+      ),
+    ]);
+    const listed = run({ action: "elements", limit: 10 });
+    expect(listed.data.elements).toMatchObject([{ label: "Pay", disabled: true }]);
+    const out = run({ action: "click", elementId: ids(listed)[0] });
+    expect(out.ok).toBe(false);
+    expect(out.error).toMatch(/disabled.*not clicked/);
+    expect(clicks).toEqual([]);
+  });
+
+  it("clicks a button only marked aria-disabled, and says it was marked", () => {
+    const clicks: string[] = [];
+    const { run } = page([
+      el(
+        "button",
+        { "aria-disabled": "true" },
+        { innerText: "Pay", scrollIntoView: () => {}, click: () => clicks.push("Pay") },
+      ),
+    ]);
+    const [elementId] = ids(run({ action: "elements", limit: 10 }));
+    const out = run({ action: "click", elementId });
+    expect(out.data).toMatchObject({ label: "Pay", markedDisabled: true });
+    expect(clicks).toEqual(["Pay"]);
   });
 
   it("keeps an element's id when the page is listed again, through a different filter", () => {

@@ -41,7 +41,7 @@ nonisolated final class RequestObserver: @unchecked Sendable {
   private let surface: Surface
   private let session: UUID
 
-  private var requests = FrameSplitter()
+  private var requests = FrameSplitter(outlining: true)
   private var responses = FrameSplitter()
   private var pushes = PushScanner()
 
@@ -109,6 +109,7 @@ nonisolated final class RequestObserver: @unchecked Sendable {
   /// Client → server.
   func saw(_ chunk: Data) {
     for line in requests.lines(chunk) { note(line) }
+    for outline in requests.takeOutlines() { note(outline.frame, oversized: outline.bytes) }
   }
 
   /// Server → client.
@@ -227,7 +228,9 @@ nonisolated final class RequestObserver: @unchecked Sendable {
     if let said { logConnect(said) }
   }
 
-  private func note(_ line: Data) {
+  /// `oversized` is the size of the frame `line` stands for, when that was too
+  /// large to keep: the call is recorded like any other, without its arguments.
+  private func note(_ line: Data, oversized: Int? = nil) {
     trace(line)
     guard
       let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
@@ -291,7 +294,8 @@ nonisolated final class RequestObserver: @unchecked Sendable {
 
       let arguments =
         method == "tools/call"
-        ? CallCapture.arguments(params: callParams, mode: mode, content: content)
+        ? oversized.map { CallCapture.oversized(bytes: $0, mode: mode) }
+          ?? CallCapture.arguments(params: callParams, mode: mode, content: content)
         : nil
       let row = hostCall(surface.id, identifier, arguments: arguments)
 

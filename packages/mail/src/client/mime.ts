@@ -7,6 +7,8 @@
  * It is not a general-purpose MIME library and does not try to be.
  */
 
+import { decodeEntityText, READING_ENTITIES } from "./entities.js";
+
 export type Header = { name: string; value: string };
 
 export type MimePart = {
@@ -307,6 +309,9 @@ export const parsePart = (buf: Buffer): MimePart => {
   return part;
 };
 
+/** The end of a delimiter's line, then a blank line with a header right after it. */
+const STRAY_BLANK = /^\r?\n(?=\r?\ncontent-[a-z-]+[ \t]*:)/i;
+
 const splitMultipart = (body: Buffer, boundary: string): MimePart[] => {
   const text = body.toString("latin1");
   const marker = `--${boundary}`;
@@ -334,11 +339,15 @@ const splitMultipart = (body: Buffer, boundary: string): MimePart[] => {
   let index = find(0);
   if (index === -1) return [];
 
+  // Each segment keeps the line break that ends its delimiter. A part with no headers starts
+  // with a blank line (RFC 2046), and only with that break before it does `parsePart` see one:
+  // without it, the first paragraph was taken for the headers and lost. Some senders put that
+  // blank line before real headers, so a `Content-` field right after it is still read as one.
   while (index !== -1) {
     const afterMarker = index + marker.length;
     if (text.startsWith("--", afterMarker)) break; // closing delimiter
     const next = find(afterMarker);
-    segments.push(text.slice(afterMarker, next === -1 ? undefined : next).replace(/^\r?\n/, ""));
+    segments.push(text.slice(afterMarker, next === -1 ? undefined : next).replace(STRAY_BLANK, ""));
     if (next === -1) break;
     index = next;
   }
@@ -364,26 +373,24 @@ export const partText = (part: MimePart): string => decodeCharset(partBytes(part
 
 /** Very small HTML-to-text pass: enough to read a marketing email, not a renderer. */
 export const htmlToText = (html: string): string =>
-  html
-    .replaceAll(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, "")
-    // The rule above needs a closing tag. The scan lane parses only the first
-    // maxBytes of a file, so a style block routinely has none — and the tag
-    // stripper then left the CSS behind as prose for a body search to match.
-    .replaceAll(/<(script|style)[^>]*>[\s\S]*$/gi, "")
-    .replaceAll(/<br\s*\/?>/gi, "\n")
-    .replaceAll(/<\/(p|div|tr|h[1-6]|li)>/gi, "\n")
-    .replaceAll(/<li[^>]*>/gi, "- ")
-    .replaceAll(/<[^>]+>/g, "")
-    // A tag cut off mid-attribute. Anchored on a tag name so that prose using a
-    // bare "<" as a less-than sign keeps it.
-    .replaceAll(/<\/?[a-zA-Z][^>]*$/g, "")
-    .replaceAll("&nbsp;", " ")
-    .replaceAll("&amp;", "&")
-    .replaceAll("&lt;", "<")
-    .replaceAll("&gt;", ">")
-    .replaceAll("&quot;", '"')
-    .replaceAll("&#39;", "'")
-    .replaceAll(/&#(\d+);/g, (_, d: string) => String.fromCodePoint(Number(d)))
+  decodeEntityText(
+    html
+      .replaceAll(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, "")
+      // The rule above needs a closing tag. The scan lane parses only the first
+      // maxBytes of a file, so a style block routinely has none — and the tag
+      // stripper then left the CSS behind as prose for a body search to match.
+      .replaceAll(/<(script|style)[^>]*>[\s\S]*$/gi, "")
+      .replaceAll(/<br\s*\/?>/gi, "\n")
+      .replaceAll(/<\/(p|div|tr|h[1-6]|li)>/gi, "\n")
+      .replaceAll(/<li[^>]*>/gi, "- ")
+      .replaceAll(/<[^>]+>/g, "")
+      // A tag cut off mid-attribute. Anchored on a tag name so that prose using a
+      // bare "<" as a less-than sign keeps it.
+      .replaceAll(/<\/?[a-zA-Z][^>]*$/g, "")
+      // A plain space, which is what somebody searching for the words types.
+      .replaceAll(/&nbsp;/gi, " "),
+    READING_ENTITIES,
+  )
     .replaceAll(/[ \t]+\n/g, "\n")
     .replaceAll(/\n{3,}/g, "\n\n")
     .trim();

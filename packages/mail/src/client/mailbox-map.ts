@@ -148,6 +148,37 @@ export class MailboxMap {
   }
 
   /**
+   * Where each compose window stands with the allowlist, going by its From picker
+   * (`Name – address`), which is all a window says of its account.
+   *
+   * `unknown` is a window with no address to read: a tab Mail is not showing, or no picker.
+   * It counts as admitted only when Mail has no account the allowlist leaves out, since then
+   * there is nobody else it could be from. Anything short of admitted earns one fresh read
+   * first, as in `resolveAccount`.
+   */
+  async senderStandings(
+    froms: readonly (string | null | undefined)[],
+  ): Promise<("admitted" | "excluded" | "unknown")[]> {
+    if (!this.restricted) return froms.map(() => "admitted");
+    const judge = (accounts: MailAccount[]) => {
+      const own = new Set(accounts.flatMap((a) => a.emailAddresses.map((e) => e.toLowerCase())));
+      return froms.map((from) => {
+        // The last one: a display name can itself be an address.
+        const address = from
+          ?.toLowerCase()
+          .match(/[^\s<>"]+@[^\s<>"]+/g)
+          ?.at(-1);
+        if (address === undefined) return "unknown";
+        return own.has(address) ? "admitted" : "excluded";
+      });
+    };
+    const standings = judge(await this.accounts());
+    if (standings.every((s) => s === "admitted")) return standings;
+    const fresh = judge(await this.accounts(true));
+    return this.#excluded.size === 0 ? froms.map(() => "admitted") : fresh;
+  }
+
+  /**
    * Resolve an account by UUID or display name. Case-insensitive on the name.
    * A name the cached list lacks earns one fresh read before it is refused,
    * since that list can be stale by design.

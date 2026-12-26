@@ -528,7 +528,8 @@ nonisolated enum SoundServer {
         "Enumerating devices and reading the volume need no permission; only recording does.",
         "Most devices expose no volume control. That is reported as null, not as zero.",
         "macOS shows its orange microphone indicator, naming Cupertino, while recording.",
-        "Selecting an input device switches the system default input for the recording.",
+        "Selecting an input device switches the system default input while recording, for every "
+          + "app, and puts the previous one back when it ends.",
         "Recordings are CAF. An interrupted m4a cannot be opened at all; a CAF can.",
         "This surface cannot capture what the speakers play, and does not transcribe.",
       ],

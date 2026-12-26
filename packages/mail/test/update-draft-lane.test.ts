@@ -14,6 +14,7 @@ import {
   UPDATE_DRAFT,
 } from "../src/client/jxa/write.js";
 import { AppleMailClient } from "../src/client/mail.js";
+import type { MailAccount } from "../src/client/mailbox-map.js";
 import type { OsascriptRunner } from "../src/client/osascript.js";
 import { loadConfig } from "../src/config.js";
 
@@ -49,7 +50,7 @@ const NAMES = new Map<string, string>([
  * refuses there (`capability: "file"`): enough to pin that it was the route
  * taken, without a mail store on disk.
  */
-const runnerSeeing = (scripts: string[]): OsascriptRunner => ({
+const runnerSeeing = (scripts: string[], accounts: MailAccount[] = []): OsascriptRunner => ({
   run: vi.fn(async (script: string) => {
     const name = NAMES.get(script) ?? "OTHER";
     scripts.push(name);
@@ -63,7 +64,7 @@ const runnerSeeing = (scripts: string[]): OsascriptRunner => ({
         draftsMailbox: "Drafts",
       };
     }
-    if (name === "LIST_ACCOUNTS") return [];
+    if (name === "LIST_ACCOUNTS") return accounts;
     if (name === "COMMIT_REPLACEMENT") return { replaced: true, method: "recreate", newId: 99 };
     if (name === "OPEN_COMPOSER") return { subject: "Hello" };
     if (name === "SEND_MESSAGE") return { sent: false, draft: true };
@@ -82,10 +83,15 @@ const world = (
     rebound?: number[];
     /** Composers (by index) on another desktop: listed `onAnotherDesktop` with a window id. */
     elsewhere?: number[];
+    /** What the From picker shows, by composer. Defaults to "Me – me@example.com". */
+    from?: (string | null)[];
+    /** Mail's accounts, and the names APPLE_MAIL_ACCOUNTS admits. */
+    accounts?: MailAccount[];
+    allow?: string;
   } = {},
 ) => {
   const scripts: string[] = [];
-  const runner = runnerSeeing(scripts);
+  const runner = runnerSeeing(scripts, over.accounts);
   // What the composer shows above its quote. An edit changes it.
   let shown = "ALPHA one";
   // The files the composer shows.
@@ -124,7 +130,7 @@ const world = (
               subject: "Re: Quarterly numbers",
               recipients: ["Ann", "Cy"],
               main: at === 0,
-              from: "Me – me@example.com",
+              from: over.from ? (over.from[at] ?? null) : "Me – me@example.com",
               to: ["Ann"],
               cc: ["Cy"],
               bcc: null,
@@ -192,7 +198,10 @@ const world = (
   } as unknown as MailAxLane;
 
   const client = new AppleMailClient({
-    config: loadConfig({ APPLE_MAIL_ENVELOPE_INDEX: "/nonexistent/Envelope Index" }),
+    config: loadConfig({
+      APPLE_MAIL_ENVELOPE_INDEX: "/nonexistent/Envelope Index",
+      ...(over.allow ? { APPLE_MAIL_ACCOUNTS: over.allow } : {}),
+    }),
     osascript: runner,
     ax: composers < 0 ? null : lane,
   });
@@ -596,6 +605,110 @@ describe("the in-place result", () => {
     const { client } = world(1);
     const result = await client.updateDraft({ composer: "mc-0" }, { attachments: [report] });
     expect(result).toMatchObject({ filesAdded: ["report.pdf"], attachmentsAdded: 1 });
+  });
+});
+
+const account = (id: string, name: string): MailAccount => ({
+  id,
+  name,
+  enabled: true,
+  accountType: "imap",
+  emailAddresses: [`${name.toLowerCase()}@example.com`],
+  fullName: null,
+  directory: null,
+  messageCaching: null,
+  mailboxes: ["Drafts"],
+});
+
+/*
+ * APPLE_MAIL_ACCOUNTS bounds which accounts are visible at all, and a compose
+ * window is mail like any other: a draft being written from an account it leaves
+ * out is counted, never shown or edited.
+ */
+describe("open drafts with APPLE_MAIL_ACCOUNTS set", () => {
+  const both = [account("W", "Work"), account("H", "Home")];
+  type Listing = { drafts: Record<string, unknown>[]; withheld?: number; note: string };
+
+  it("lists the admitted account's draft, and only counts the others and the unreadable", async () => {
+    const { client } = world(3, {
+      accounts: both,
+      allow: "Work",
+      from: ["Me – WORK@example.com", "work@example.com – home@example.com", null],
+    });
+    const result = (await client.listOpenDrafts()) as Listing;
+    expect(result.drafts.map((d) => d["composer"])).toEqual(["mc-0"]);
+    expect(result.withheld).toBe(2);
+    expect(result.note).toMatch(/2 other.*APPLE_MAIL_ACCOUNTS/s);
+  });
+
+  it("does not say no window is open when all of them were withheld", async () => {
+    const { client } = world(1, { accounts: both, allow: "Work", from: ["Me – home@example.com"] });
+    const result = (await client.listOpenDrafts()) as Listing;
+    expect(result).toMatchObject({ drafts: [], withheld: 1 });
+    expect(result.note).not.toMatch(/No compose window is open/);
+  });
+
+  it("shows a draft with no From when Mail has no account the setting leaves out", async () => {
+    const { client } = world(1, { accounts: [account("W", "Work")], allow: "Work", from: [null] });
+    const result = (await client.listOpenDrafts()) as Listing;
+    expect(result.drafts).toHaveLength(1);
+    expect(result).not.toHaveProperty("withheld");
+  });
+
+  it("lists every draft when the setting is empty, whatever From shows", async () => {
+    const { client } = world(2, { accounts: both, from: [null, "Me – home@example.com"] });
+    expect(((await client.listOpenDrafts()) as Listing).drafts).toHaveLength(2);
+  });
+
+  it("refuses to edit an excluded account's window, by its handle or as the only one open", async () => {
+    const { client, edited } = world(1, {
+      accounts: both,
+      allow: "Work",
+      from: ["Me – home@example.com"],
+    });
+    for (const target of [{ composer: "mc-0" }, {}]) {
+      const result = await client.updateDraft(target, { body: "New" });
+      expect(result).toMatchObject({ replaced: false });
+      expect(JSON.stringify(result)).toMatch(/APPLE_MAIL_ACCOUNTS/);
+      expect(JSON.stringify(result)).not.toMatch(/Quarterly/);
+    }
+    expect(edited).toEqual([]);
+  });
+
+  it("means the admitted draft when no window is named and the other is excluded", async () => {
+    const { client, edited } = world(2, {
+      accounts: both,
+      allow: "Work",
+      from: ["Me – home@example.com", "Me – work@example.com"],
+    });
+    expect(await client.updateDraft({}, { body: "New" })).toMatchObject({ replaced: true });
+    expect(edited).toMatchObject([{ composer: "mc-1" }]);
+  });
+
+  it("edits by handle a tab gone to the background only if it gave that handle out", async () => {
+    const from: (string | null)[] = ["Me – work@example.com", null];
+    const { client, edited } = world(2, { accounts: both, allow: "Work", from });
+    await client.listOpenDrafts();
+    from[0] = null;
+    expect(await client.updateDraft({ composer: "mc-0" }, { body: "New" })).toMatchObject({
+      replaced: true,
+    });
+    const guessed = await client.updateDraft({ composer: "mc-1" }, { body: "New" });
+    expect(guessed).toMatchObject({ replaced: false });
+    expect(JSON.stringify(guessed)).not.toMatch(/Quarterly/);
+    expect(edited).toMatchObject([{ composer: "mc-0" }]);
+  });
+
+  it("by ref, neither shows nor edits an excluded window under the draft's subject", async () => {
+    const { client, edited } = world(1, {
+      accounts: [account("98AC2C3D-408C-47E4-8FE4-6E64D1F58E99", "Work"), account("H", "Home")],
+      allow: "Work",
+      from: ["Me – home@example.com"],
+    });
+    const result = await client.updateDraft({ ref: REF }, { body: "New" });
+    expect(result).toMatchObject({ replaced: false });
+    expect(result).not.toHaveProperty("composerText");
+    expect(edited).toEqual([]);
   });
 });
 

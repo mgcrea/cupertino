@@ -96,6 +96,46 @@ final class SoundCapture: NSObject {
     var silent: Bool { peakDBFS <= Status.silenceFloor }
   }
 
+  /// The default input a recording changed, to be put back when it ends.
+  ///
+  /// `AVAudioRecorder` records from the system default and offers no device of
+  /// its own, so recording from a chosen microphone means making it the
+  /// default, for every app. What was there before is the person's setting: it
+  /// comes back when the recording ends, unless they have changed it since.
+  nonisolated struct InputLoan {
+    var current: () -> String? = { SoundDevices.all().first(where: \.isDefaultInput)?.uid }
+    var set: (String) throws -> Void = {
+      try SoundDevices.setDefaultDevice(uid: $0, forInput: true)
+    }
+    private var taken: (chosen: String, before: String)?
+
+    init() {}
+    init(current: @escaping () -> String?, set: @escaping (String) throws -> Void) {
+      self.current = current
+      self.set = set
+    }
+
+    mutating func take(_ uid: String) {
+      giveBack()
+      let before = current()
+      guard before != uid, (try? set(uid)) != nil else { return }
+      // With no default before there is nothing to go back to. Not read back
+      // here: CoreAudio can take a moment to report the change.
+      if let before { taken = (uid, before) }
+    }
+
+    mutating func giveBack() {
+      guard let (chosen, before) = taken else { return }
+      taken = nil
+      // `before` as well: a recording refused at once ends before CoreAudio has
+      // reported the switch, which would then land with nobody to undo it.
+      let now = current()
+      guard now == chosen || now == before else { return }
+      try? set(before)
+    }
+  }
+  private var input = InputLoan()
+
   private var recorder: AVAudioRecorder?
   private var target: URL?
   private var deviceUID: String?
@@ -152,18 +192,20 @@ final class SoundCapture: NSObject {
       throw Failure.permissionDenied
     }
 
+    // Refused before the default input is touched.
+    let url = try SoundCapture.destination(in: directory)
+
     // Selecting a device means making it the default input for the duration:
-    // AVAudioRecorder records from the system default and offers no per-recorder
-    // device selection. Stated plainly because it is a side effect a caller
-    // would not expect from "record from this microphone".
+    // see `InputLoan`. Stated plainly in the diagnostics because it is a side
+    // effect a caller would not expect from "record from this microphone".
     if let uid {
       guard let device = SoundDevices.device(uid: uid), device.canRecord else {
         throw Failure.noInputDevice
       }
-      try? SoundDevices.setDefaultDevice(uid: uid, forInput: true)
+      input.take(uid)
     }
-
-    let url = try SoundCapture.destination(in: directory)
+    var started = false
+    defer { if !started { input.giveBack() } }
 
     // AAC in a CAF container. `AVAudioRecorder` picks the container from the
     // file extension, so the `.caf` leaf above is not cosmetic.
@@ -195,6 +237,7 @@ final class SoundCapture: NSObject {
     }
     Self.makePrivate(url)
 
+    started = true
     recorder = made
     target = url
     deviceUID = uid
@@ -218,6 +261,7 @@ final class SoundCapture: NSObject {
     // and the timer sampling a dead recorder has nothing left to read.
     guard recorder.isRecording else {
       releaseSleepAssertion()
+      input.giveBack()
       meterTimer?.invalidate()
       meterTimer = nil
       return
@@ -242,6 +286,7 @@ final class SoundCapture: NSObject {
     // `stop()` is what finalises the container. Everything after this line is
     // reporting; everything before it is a file that does not exist yet.
     recorder.stop()
+    input.giveBack()
     Self.makePrivate(url)
     releaseSleepAssertion()
     meterTimer?.invalidate()
@@ -327,6 +372,8 @@ final class SoundCapture: NSObject {
   /// a truncated one. CAF survives it; finalising properly is still correct.
   func finishForTermination() {
     releaseSleepAssertion()
+    // After the recorder stops, on the way out: this runs whichever return is taken.
+    defer { input.giveBack() }
     guard let recorder, recorder.isRecording else { return }
     recorder.stop()
     if let target { Self.makePrivate(target) }

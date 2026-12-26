@@ -107,7 +107,8 @@ export const registerSearchTools = (server: McpServer, client: AppleMailClient):
     {
       description:
         "Get every message in the conversation containing a given message, oldest first, across " +
-        "mailboxes and accounts. Metadata only — use apple_mail_get_message for bodies. Requires " +
+        "mailboxes and accounts. A conversation longer than the limit keeps its newest messages " +
+        "and gives its `total`. Metadata only — use apple_mail_get_message for bodies. Requires " +
         "Full Disk Access.",
       inputSchema: z.object({
         ref: messageRefArg,
@@ -117,11 +118,11 @@ export const registerSearchTools = (server: McpServer, client: AppleMailClient):
     },
     async ({ ref, limit }) =>
       wrap(async () => {
-        const messages = await client.threadOf(
+        const thread = await client.threadOf(
           ref,
           resolveLimit(limit, client.config.maxResults, 50),
         );
-        if (!messages) {
+        if (!thread) {
           return {
             degraded: true,
             capability: "search-index",
@@ -129,7 +130,19 @@ export const registerSearchTools = (server: McpServer, client: AppleMailClient):
             hint: "Threading needs Mail's search index. Call apple_mail_diagnostics for details.",
           };
         }
-        return { returned: messages.length, messages };
+        const { total, messages } = thread;
+        return {
+          returned: messages.length,
+          ...(total > messages.length
+            ? {
+                total,
+                note:
+                  `These are the newest ${messages.length} of the ${total} messages in this ` +
+                  "conversation. Raise limit for the older ones.",
+              }
+            : {}),
+          messages,
+        };
       }),
   );
 

@@ -341,7 +341,7 @@ describe("threads", () => {
     const index = open();
     const conversation = index.conversationOf(102);
     expect(conversation).toBe(901);
-    expect(index.thread(conversation!, 50).map((r) => r.rowid)).toEqual([102, 104]);
+    expect(index.thread(conversation!).map((r) => r.rowid)).toEqual([102, 104]);
     index.close();
   });
 
