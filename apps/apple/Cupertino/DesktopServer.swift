@@ -906,6 +906,29 @@ nonisolated enum DesktopServer {
     return result(id, reply)
   }
 
+  /// What a text keeps when its element would not fit in an answer: enough to
+  /// tell what it is. `apple_desktop_get_attribute` gives the whole of it.
+  private static let cutTextBytes = 4000
+
+  /// `json` with a `name` or `value` over `cutTextBytes` cut there, on a
+  /// character, and its real length beside it.
+  private static func withLongTextsCut(_ json: [String: Any]) -> [String: Any] {
+    var out = json
+    for key in ["name", "value"] {
+      guard let text = json[key] as? String, text.utf8.count > cutTextBytes else { continue }
+      var kept = ""
+      var bytes = 0
+      for character in text {
+        bytes += character.utf8.count
+        if bytes > cutTextBytes { break }
+        kept.append(character)
+      }
+      out[key] = kept + "…"
+      out["\(key)Length"] = text.count
+    }
+    return out
+  }
+
   private static func encodeTree(
     _ tree: AccessibilityDriver.Tree,
     render: ((AccessibilityDriver.Element) -> [String: Any])? = nil,
@@ -952,29 +975,47 @@ nonisolated enum DesktopServer {
           + "with find_elements, or walk down with expand — raising maxNodes will not return more."
       }
       if !stops.isEmpty { body["stoppedBy"] = stops.joined(separator: ",") }
+      if kept.contains(where: { $0["valueLength"] != nil || $0["nameLength"] != nil }) {
+        body["cutNote"] =
+          "A text too long for one answer is cut and ends in …; its valueLength (or nameLength) "
+          + "is how long it is."
+      }
       body.merge(extra) { _, new in new }
       return body
+    }
+
+    // Measured rather than estimated: an element with a long name and a rect
+    // is several times the size of a bare button, so a per-element budget
+    // would be wrong in both directions. Serialised with the SAME options
+    // `InProcessRPC.jsonText` will use — but on its own, at the top level,
+    // while it is emitted two levels deep inside `"elements": [ ]`, where
+    // every line carries four more spaces and a `,\n` follows it. Counting
+    // the bare serialisation let a 40,000 cap emit 52,130 bytes.
+    func emittedSize(_ json: [String: Any]) -> Int? {
+      guard
+        let data = try? JSONSerialization.data(
+          withJSONObject: json, options: [.prettyPrinted, .sortedKeys])
+      else { return nil }
+      let lines = data.reduce(1) { $1 == UInt8(ascii: "\n") ? $0 + 1 : $0 }
+      return data.count + 4 * lines + 2
     }
 
     // Everything but the elements, at its largest — truncated, which is the
     // case where the room runs out — is room the elements cannot have.
     var room = maxBytes - InProcessRPC.jsonText(compose([])).utf8.count
+    let wholeRoom = room
     var kept: [[String: Any]] = []
     for element in answering {
-      let json = render?(element) ?? element.json
-      // Measured rather than estimated: an element with a long name and a rect
-      // is several times the size of a bare button, so a per-element budget
-      // would be wrong in both directions. Serialised with the SAME options
-      // `InProcessRPC.jsonText` will use — but on its own, at the top level,
-      // while it is emitted two levels deep inside `"elements": [ ]`, where
-      // every line carries four more spaces and a `,\n` follows it. Counting
-      // the bare serialisation let a 40,000 cap emit 52,130 bytes.
-      guard
-        let data = try? JSONSerialization.data(
-          withJSONObject: json, options: [.prettyPrinted, .sortedKeys])
-      else { break }
-      let lines = data.reduce(1) { $1 == UInt8(ascii: "\n") ? $0 + 1 : $0 }
-      let size = data.count + 4 * lines + 2
+      var json = render?(element) ?? element.json
+      guard var size = emittedSize(json) else { break }
+      // One that no answer could hold, even alone: a text area with a long
+      // document in it. Left whole it ended the list where it stood, and
+      // narrowing the query down to it returned nothing at all.
+      if size > wholeRoom {
+        json = withLongTextsCut(json)
+        guard let cut = emittedSize(json) else { break }
+        size = cut
+      }
       if size > room { break }
       room -= size
       kept.append(json)
@@ -3175,6 +3216,9 @@ nonisolated enum DesktopServer {
       (the developer-set AXIdentifier), a `name` and a `point`. Reach for them in that
       order. An identifier is unlocalised and survives a layout change; a point does
       not survive either, and on a non-English Mac a name may not survive at all.
+
+      A text too long for one answer is cut there and carries its `valueLength`:
+      `apple_desktop_get_attribute` with `AXValue` reads it whole.
 
       Do not filter by role to find something clickable. In Catalyst apps controls report
       themselves as AXGenericElement, AXStaticText and AXImage more often than AXButton —

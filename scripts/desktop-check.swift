@@ -1665,6 +1665,31 @@ struct DesktopCheck {
     check(
       "and says it was cut, having used most of the room rather than a fraction",
       capped["truncated"] != nil && cappedBytes >= DesktopServer.maxBytes - 2000)
+
+    // A text longer than the whole cap used to stop the list at itself: with it
+    // first the answer was empty, and no narrower query could ever return it.
+    let page = String(repeating: "line of a long document\n", count: 4000)
+    let family = String(repeating: "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F466}", count: 4000)
+    let texts = [page, "short", family].map { value in
+      AccessibilityDriver.Element(
+        reference: .init { "t\(value.count)" }, role: "AXTextArea", subrole: nil, identifier: nil,
+        name: "Body", value: value, rect: [0, 0, 100, 100], point: [50, 50], pressable: false,
+        depth: 3)
+    }
+    let long = DesktopServer.treeBody(
+      AccessibilityDriver.Tree(
+        elements: texts, visited: 3, seconds: 0, stoppedBy: nil, recovered: 0))
+    let shown = long["elements"] as? [[String: Any]] ?? []
+    check(
+      "an element whose text is over the cap is returned, with its text cut",
+      shown.count == 3 && (shown.first?["value"] as? String)?.hasPrefix("line of a long") == true
+        && InProcessRPC.jsonText(long).utf8.count <= DesktopServer.maxBytes)
+    check(
+      "and says how long the text was, where one that fits is left whole",
+      shown.first?["valueLength"] as? Int == page.count && long["cutNote"] != nil
+        && shown.count == 3 && shown[1]["valueLength"] == nil
+        && shown[1]["value"] as? String == "short")
+
     // Non-destructive and idempotent, unlike click: moving the pointer twice to
     // the same place leaves the same state, and it presses nothing.
     let hoverAnnotations =
