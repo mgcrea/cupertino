@@ -897,7 +897,8 @@
   /**
    * Whether `accept` lets a file in, read the way the picker reads it: a
    * `.ext` token by name, `type/*` by family, anything else as a whole type.
-   * No `accept` takes anything.
+   * No `accept` takes anything. So does a wildcard for every type, which is not
+   * a type but which pages write, and the picker reads as no restriction.
    */
   function accepts(accept, file) {
     if (!accept) return true;
@@ -908,14 +909,19 @@
       .split(",")
       .map((t) => t.trim())
       .filter(Boolean)
-      .some((token) =>
-        token.startsWith(".")
-          ? name.endsWith(token)
-          : token.endsWith("/*")
-            ? type.startsWith(token.slice(0, -1))
-            : type === token,
-      );
+      .some((token) => {
+        if (token === "*" || token === "*/*") return true;
+        if (token.startsWith(".")) return name.endsWith(token);
+        if (token.endsWith("/*")) return type.startsWith(token.slice(0, -1));
+        return type === (TYPE_ALIASES[token] || token);
+      });
   }
+
+  /** Types pages ask for by a name other than the one the file carries. */
+  const TYPE_ALIASES = {
+    "image/jpg": "image/jpeg",
+    "application/x-zip-compressed": "application/zip",
+  };
 
   /** One `{name, type, lastModified, data}` from the server, as a `File`. */
   function toFile(f) {

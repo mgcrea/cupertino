@@ -938,6 +938,11 @@ describe("file fields", () => {
     ["image/*", { name: "a.png", type: "image/png" }, true],
     ["image/*", { name: "a.pdf", type: "application/pdf" }, false],
     [".png, .jpg", { name: "a.jpg", type: "image/jpeg" }, true],
+    ["*/*", { name: "a.pdf", type: "application/pdf" }, true],
+    ["*", { name: "a.xyz", type: "" }, true],
+    ["image/jpg", { name: "a.jpg", type: "image/jpeg" }, true],
+    ["application/x-zip-compressed", { name: "a.zip", type: "application/zip" }, true],
+    ["image/jpg", { name: "a.png", type: "image/png" }, false],
   ])("reads accept=%j as the picker does for %j", (accept, file, taken) => {
     const { input } = dropZone({ accept });
     const { run, elements } = page([input]);
