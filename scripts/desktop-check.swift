@@ -864,6 +864,27 @@ struct DesktopCheck {
       resolvedFailed && !resolvedText.contains("Called off")
         && (json(resolvedText)?["failed"] as? [String: Any])?["step"] as? Int == 1)
 
+    // ─── points no display has ──────────────────────────────────────────────
+    //
+    // Refused before the verb runs: a refusal further on makes the point a whole
+    // number to print it, which traps, and the trap takes the whole app with it.
+    let far: [String: Any] = ["x": 1e300, "y": 1.0]
+    let near: [String: Any] = ["x": 10.0, "y": -20.0]
+    let finder = ["bundleId": "com.apple.finder"]
+    for (tool, args) in [
+      ("click", far), ("hover", far), ("hover", ["from": far].merging(near) { $1 }),
+      ("drag", ["from": far, "to": near]), ("drag", ["from": near, "to": far]),
+      ("scroll", ["dy": 1.0].merging(far) { $1 }),
+    ] as [(String, [String: Any])] {
+      let problem = DesktopServer.argumentProblem(tool, args.merging(finder) { $1 })
+      check(
+        "a \(tool) at a point past any display is refused as an argument",
+        problem?.contains("past any display") == true)
+    }
+    check(
+      "a click on a display left of or above the main one is not",
+      DesktopServer.argumentProblem("click", near.merging(finder) { $1 }) == nil)
+
     // ─── match in a step, and wait_for ──────────────────────────────────────
     //
     // Refusals before anything runs, and one run whose match looks in an

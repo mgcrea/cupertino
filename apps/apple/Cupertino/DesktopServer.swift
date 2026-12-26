@@ -2091,6 +2091,9 @@ nonisolated enum DesktopServer {
     if pinnedVerbs.contains(tool), let pid = args["pid"], processId(pid) == nil {
       return pidShape
     }
+    if ["click", "hover", "drag", "scroll"].contains(tool), let far = pointPastAnyDisplay(args) {
+      return far
+    }
     switch tool {
     case "press", "show_menu", "select", "focus", "raise_window":
       return missing("handle") ? "The 'handle' argument is required." : nil
@@ -2672,6 +2675,25 @@ nonisolated enum DesktopServer {
     }
     try requireOnWindow(of: owner, at: point, verb: verb)
     return owner
+  }
+
+  /// A verb's point, its `from` or its `to` past where any display can be, or nil.
+  ///
+  /// Every refusal further on prints the point as whole numbers, and `Int` traps on
+  /// a double it cannot hold: `x: 1e300` in one call took the whole app with it.
+  private static func pointPastAnyDisplay(_ args: [String: Any]) -> String? {
+    let ends = [args, args["from"] as? [String: Any], args["to"] as? [String: Any]]
+    for spec in ends.compactMap({ $0 }) {
+      for key in ["x", "y"] {
+        guard let value = spec[key] as? Double, !(abs(value) <= AppChannel.maxCoordinate) else {
+          continue
+        }
+        return
+          "'\(key)' is \(value), which is past any display: points are screen points within "
+          + "±\(Int(AppChannel.maxCoordinate))."
+      }
+    }
+    return nil
   }
 
   /// Polled rather than read once, because the window list trails the focus.
