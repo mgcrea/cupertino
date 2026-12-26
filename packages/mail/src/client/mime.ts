@@ -309,6 +309,9 @@ export const parsePart = (buf: Buffer): MimePart => {
   return part;
 };
 
+/** The end of a delimiter's line, then a blank line with a header right after it. */
+const STRAY_BLANK = /^\r?\n(?=\r?\ncontent-[a-z-]+[ \t]*:)/i;
+
 const splitMultipart = (body: Buffer, boundary: string): MimePart[] => {
   const text = body.toString("latin1");
   const marker = `--${boundary}`;
@@ -336,11 +339,15 @@ const splitMultipart = (body: Buffer, boundary: string): MimePart[] => {
   let index = find(0);
   if (index === -1) return [];
 
+  // Each segment keeps the line break that ends its delimiter. A part with no headers starts
+  // with a blank line (RFC 2046), and only with that break before it does `parsePart` see one:
+  // without it, the first paragraph was taken for the headers and lost. Some senders put that
+  // blank line before real headers, so a `Content-` field right after it is still read as one.
   while (index !== -1) {
     const afterMarker = index + marker.length;
     if (text.startsWith("--", afterMarker)) break; // closing delimiter
     const next = find(afterMarker);
-    segments.push(text.slice(afterMarker, next === -1 ? undefined : next).replace(/^\r?\n/, ""));
+    segments.push(text.slice(afterMarker, next === -1 ? undefined : next).replace(STRAY_BLANK, ""));
     if (next === -1) break;
     index = next;
   }

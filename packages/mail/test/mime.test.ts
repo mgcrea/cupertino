@@ -225,6 +225,46 @@ describe("bodies", () => {
     expect(picked.text).toBe("the plain one");
   });
 
+  it("keeps the first paragraph of a part that has no headers", () => {
+    // RFC 2046: a part that starts with a blank line has no headers, and is plain text.
+    const raw = crlf(
+      [
+        'Content-Type: multipart/mixed; boundary="B"',
+        "",
+        "--B",
+        "",
+        "First paragraph.",
+        "",
+        "Second paragraph.",
+        "--B--",
+      ].join("\n"),
+    );
+    const picked = bestBody(parsePart(Buffer.from(raw)));
+    expect(picked.from).toBe("text/plain");
+    expect(picked.text).toBe(crlf("First paragraph.\n\nSecond paragraph."));
+  });
+
+  it("still reads headers a sender put after a stray blank line", () => {
+    const html = Buffer.from("<p>Hello</p>").toString("base64");
+    const raw = crlf(
+      [
+        'Content-Type: multipart/mixed; boundary="B"',
+        "",
+        "--B",
+        "",
+        "Content-Type: text/html",
+        "Content-Transfer-Encoding: base64",
+        "",
+        html,
+        "--B--",
+      ].join("\n"),
+    );
+    expect(bestBody(parsePart(Buffer.from(raw)))).toMatchObject({
+      from: "text/html",
+      text: "Hello",
+    });
+  });
+
   it("falls back to html converted to text", () => {
     const raw = crlf(
       [
