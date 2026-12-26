@@ -127,8 +127,8 @@ const mapItem = (pk: number, lat: number, lon: number): string => `
 
 const favorite = (pk: number, lat: number, lon: number, name: string, id: string | null) => `
   ${mapItem(100 + pk, lat, lon)}
-  INSERT INTO ZFAVORITEITEM (Z_PK, Z_ENT, Z_OPT, ZMAPITEM, ZLATITUDE, ZLONGITUDE, ZMAPITEMNAME, ZIDENTIFIER)
-    VALUES (${pk}, ${ENT.favoriteItem}, 1, ${100 + pk}, ${lat}, ${lon}, '${name}', ${id ? blob(id) : "NULL"});
+  INSERT INTO ZFAVORITEITEM (Z_PK, Z_ENT, Z_OPT, ZTYPE, ZMAPITEM, ZLATITUDE, ZLONGITUDE, ZMAPITEMNAME, ZIDENTIFIER)
+    VALUES (${pk}, ${ENT.favoriteItem}, 1, 1, ${100 + pk}, ${lat}, ${lon}, '${name}', ${id ? blob(id) : "NULL"});
 `;
 
 const savedPlace = (pk: number, lat: number, lon: number, name: string, id: string | null) => `

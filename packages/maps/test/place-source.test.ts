@@ -97,8 +97,8 @@ const favorite = (
   id: string | null,
 ) => `
   ${mapItem(mapPk, lat, lon)}
-  INSERT INTO ZFAVORITEITEM (Z_PK, Z_ENT, Z_OPT, ZMAPITEM, ZLATITUDE, ZLONGITUDE, ZMAPITEMNAME, ZIDENTIFIER)
-    VALUES (${pk}, ${ENT.favoriteItem}, 1, ${mapPk}, ${lat}, ${lon}, '${name}', ${id ? blob(id) : "NULL"});
+  INSERT INTO ZFAVORITEITEM (Z_PK, Z_ENT, Z_OPT, ZTYPE, ZMAPITEM, ZLATITUDE, ZLONGITUDE, ZMAPITEMNAME, ZIDENTIFIER)
+    VALUES (${pk}, ${ENT.favoriteItem}, 1, 1, ${mapPk}, ${lat}, ${lon}, '${name}', ${id ? blob(id) : "NULL"});
 `;
 
 const collectionItem = (
@@ -452,6 +452,28 @@ describe("existingFavorite / existingSavedPlace", () => {
     expect(
       finder.existingFavorite({ latitude: 48.1001, longitude: 2.2001, name: "Other Café" }),
     ).toBeNull();
+  });
+
+  /* The lane's own `pinsOnly`: a place that is only the Home slot is not pinned yet. */
+  it("does not take a Home or Work slot for a pin", () => {
+    const path = emptyStore();
+    exec(path, favorite(1, 1, 48.1, 2.2, "Test Café", FAV_ID));
+    exec(path, "UPDATE ZFAVORITEITEM SET ZTYPE = 2");
+    const finder = new PlaceSourceFinder({ storePath: path, openUrl: failIfCalled });
+    expect(
+      finder.existingFavorite({ latitude: 48.1, longitude: 2.2, name: "Test Café" }),
+    ).toBeNull();
+  });
+
+  /* Where the lane keeps a label the caller chose, since a refresh rewrites ZMAPITEMNAME. */
+  it("finds a favourite by the label the user gave it", () => {
+    const path = emptyStore();
+    exec(path, favorite(1, 1, 48.1, 2.2, "Test Café", FAV_ID));
+    exec(path, "UPDATE ZFAVORITEITEM SET ZCUSTOMNAME = 'Our place'");
+    const finder = new PlaceSourceFinder({ storePath: path, openUrl: failIfCalled });
+    const at = { latitude: 48.1001, longitude: 2.2001 };
+    expect(finder.existingFavorite({ ...at, name: "Our place" })).toMatchObject({ id: FAV_ID });
+    expect(finder.existingFavorite({ ...at, name: "Test Café" })).toMatchObject({ id: FAV_ID });
   });
 
   it("finds a saved place the same two ways", () => {
