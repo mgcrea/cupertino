@@ -169,7 +169,8 @@ export class PlaceSourceFinder {
    * matched favourites: a TIGHT coordinate (~1 m) when both numbers came from Maps, or
    * the NAME plus a LOOSE coordinate (~250 m) for a caller's own coordinate.
    * The name is what makes the loose radius safe: it only merges rows the
-   * caller already calls the same thing.
+   * caller already calls the same thing. Either of a row's names will do: a
+   * label the user chose is in ZCUSTOMNAME, and Maps keeps its own in the other.
    */
   #existing(
     table: string,
@@ -189,12 +190,13 @@ export class PlaceSourceFinder {
         (q.name === undefined
           ? undefined
           : (db
-              .prepare(`${select} AND t."ZMAPITEMNAME" = ? LIMIT 1`)
+              .prepare(`${select} AND (t."ZCUSTOMNAME" = ? OR t."ZMAPITEMNAME" = ?) LIMIT 1`)
               .get(
                 lat - SEED_TOLERANCE,
                 lat + SEED_TOLERANCE,
                 lon - SEED_TOLERANCE,
                 lon + SEED_TOLERANCE,
+                q.name,
                 q.name,
               ) as { hex: string } | undefined));
       return row ? this.#describeIn(db, table, row.hex) : null;
@@ -229,9 +231,12 @@ export class PlaceSourceFinder {
     return this.#read((db) => this.#describeIn(db, TABLE_OF[kind], hex));
   }
 
-  /** An existing favourite for this place. Idempotence for `add_favorite`. */
+  /**
+   * An existing favourite for this place. Idempotence for `add_favorite`. Type 1
+   * only, as the lane's own check: a Home, Work or School slot is not a pin.
+   */
   existingFavorite(q: { latitude: number; longitude: number; name?: string }): StoredPlace | null {
-    return this.#existing("ZFAVORITEITEM", "1 = 1", q);
+    return this.#existing("ZFAVORITEITEM", 't."ZTYPE" = 1', q);
   }
 
   /** An existing saved place (a `CollectionPlaceItem`) for this place. */

@@ -1,4 +1,12 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -25,6 +33,8 @@ const setup = () => {
   };
   return put;
 };
+
+const onDataVolume = (path: string) => `/System/Volumes/Data${realpathSync.native(path)}`;
 
 describe("readUploads", () => {
   it("reads each file as name, type, date and base64 bytes", () => {
@@ -71,6 +81,19 @@ describe("readUploads", () => {
     const lower = join(home, "library/messages/chat.db");
     if (!existsSync(lower)) ctx.skip();
     expect(() => readUploads([lower], { home })).toThrow(/~\/Library/);
+  });
+
+  /**
+   * macOS mounts the data volume at /System/Volumes/Data and joins it to `/`
+   * with firmlinks, which realpath does not follow: one file, two real paths.
+   */
+  it("refuses ~/Library spelled through the data volume, and allows iCloud Drive there", (ctx) => {
+    const put = setup();
+    const chat = onDataVolume(put("Library/Messages/chat.db"));
+    const icloud = onDataVolume(put("Library/Mobile Documents/com~apple~CloudDocs/a.pdf"));
+    if (!existsSync(chat)) ctx.skip();
+    expect(() => readUploads([chat], { home })).toThrow(/~\/Library/);
+    expect(readUploads([icloud], { home }).map((f) => f.name)).toEqual(["a.pdf"]);
   });
 
   it("allows iCloud Drive and File Provider folders under ~/Library", () => {

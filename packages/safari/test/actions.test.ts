@@ -90,6 +90,8 @@ const call = async (client: Client, name: string, args: Record<string, unknown> 
 const fakeExtension = (
   dirs: { commands: string; results: string },
   reply: (command: Record<string, unknown>) => { ok: boolean; data?: unknown; error?: string },
+  /** Whether any page is there to claim a command; one that is not stays queued. */
+  claims: (command: Record<string, unknown>) => boolean = () => true,
 ) => {
   const seen: Record<string, unknown>[] = [];
   const timer = setInterval(() => {
@@ -102,6 +104,7 @@ const fakeExtension = (
     for (const name of files) {
       const file = join(dirs.commands, name);
       const command = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+      if (!claims(command)) continue;
       seen.push(command);
       rmSync(file, { force: true });
       mkdirSync(dirs.results, { recursive: true });
@@ -1478,6 +1481,62 @@ describe("apple_safari_wait_for", () => {
       timeoutSeconds: 1,
     });
     expect(gone.json()).toMatchObject({ met: false });
+  });
+
+  /*
+   * The page a click leaves can go without claiming the check it was sent, and
+   * nobody ever will. Waiting the whole deadline on it is waiting on a page
+   * that no longer exists while the confirmation is on screen.
+   */
+  it("follows a navigation that lands while a check is waiting on the old page", async () => {
+    const dirs = paths();
+    const ext = fakeExtension(
+      dirs,
+      (cmd) => found(String(cmd.url), true),
+      (cmd) => cmd.url !== "https://shop.example/pay",
+    );
+    running = ext;
+    let lookups = 0;
+    const runner: OsascriptRunner = {
+      run: async <T>(): Promise<T> => {
+        const url = lookups++ === 0 ? "https://shop.example/pay" : "https://shop.example/thanks";
+        return {
+          running: true,
+          windows: 1,
+          appFrontmost: true,
+          windowOrderUnknown: false,
+          tabs: [
+            { window: 1, windowIndex: 1, index: 1, url, title: "t", active: true, frontmost: true },
+          ],
+        } as T;
+      },
+    };
+    const c = await connect(dirs.pages, {}, runner);
+    const r = await call(c, "apple_safari_wait_for", { text: "confirmed", timeoutSeconds: 4 });
+    expect(r.json()).toMatchObject({ met: true, url: "https://shop.example/thanks" });
+  });
+
+  /* Measured at up to 1.5 s, and it must not come out of the page's time to answer. */
+  it("gives the page its time to answer however slow the tab lookup is", async () => {
+    const dirs = paths();
+    const url = "https://shop.example/thanks";
+    running = fakeExtension(dirs, () => found(url, true));
+    const tab = { window: 1, windowIndex: 1, index: 1, url, title: "t", active: true };
+    const runner: OsascriptRunner = {
+      run: async <T>(): Promise<T> => {
+        await new Promise((resolve) => setTimeout(resolve, 2_600));
+        return {
+          running: true,
+          windows: 1,
+          appFrontmost: true,
+          windowOrderUnknown: false,
+          tabs: [{ ...tab, frontmost: true }],
+        } as T;
+      },
+    };
+    const c = await connect(dirs.pages, {}, runner);
+    const r = await call(c, "apple_safari_wait_for", { text: "confirmed", timeoutSeconds: 4 });
+    expect(r.json()).toMatchObject({ met: true, url });
   });
 
   it("looks the frontmost tab up again on every check, so a navigation is followed", async () => {

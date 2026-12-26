@@ -173,6 +173,7 @@ nonisolated enum DrivingSession {
   static let handBackLinger: TimeInterval = 3
 
   private nonisolated(unsafe) static var open: Open?
+  private nonisolated(unsafe) static var callsRunning = 0
   private nonisolated(unsafe) static var pending: Pending?
   private nonisolated(unsafe) static var declinedUntil: Date?
   /// What the person stopped, when the cooldown above came from a Stop in the
@@ -373,14 +374,21 @@ nonisolated enum DrivingSession {
     waiting?.resolve(answer)
   }
 
-  /// Any call on a connection, reads included, while a session is open. An agent
-  /// reading the tree between two presses is still driving.
-  static func touch() {
+  /// Any call on a connection, reads included. An agent reading the tree between
+  /// two presses is still driving, and so is one whose call is still running: a
+  /// `wait_for`, a long `type` or a `run` can outlast the idle limit by itself,
+  /// so `sweep` ends no session as idle until every call has returned.
+  static func during<T>(_ call: () -> T) -> T {
     lock.lock()
-    defer { lock.unlock() }
-    guard var session = open else { return }
-    session.lastCall = Date()
-    open = session
+    callsRunning += 1
+    lock.unlock()
+    defer {
+      lock.lock()
+      callsRunning -= 1
+      open?.lastCall = Date()
+      lock.unlock()
+    }
+    return call()
   }
 
   /// Input that can mix with the person's went out while a session is open:
@@ -444,7 +452,7 @@ nonisolated enum DrivingSession {
   }
 
   /// End a session nobody is using: every connection that drove in it has
-  /// gone, or no call has arrived for the idle limit. Runs every second while a
+  /// gone, or no call has run for the idle limit. Runs every second while a
   /// session is open, and directly from the checks with a chosen `now`.
   ///
   /// While the card says "You can keep working" it also looks at what is in
@@ -477,7 +485,7 @@ nonisolated enum DrivingSession {
     let reason: Reason?
     if let orphaned = session.orphanedAt, now.timeIntervalSince(orphaned) >= disconnectGrace {
       reason = .disconnected
-    } else if now.timeIntervalSince(session.lastCall) >= idleLimit {
+    } else if callsRunning == 0, now.timeIntervalSince(session.lastCall) >= idleLimit {
       reason = .idle
     } else {
       reason = nil

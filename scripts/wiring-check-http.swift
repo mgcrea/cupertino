@@ -564,12 +564,25 @@ extension WiringCheck {
     check(
       "a token a folder still carries is kept",
       ClientWiring.tokens.client(for: shared) == "claude-code" && ended == ["cursor"])
+    // The folder's own button, and nothing after it: with no user-scope entry
+    // left, the pane has disabled the client's Remove.
     _ = try? ClientWiring.unwire(
       folder: scratchHome.appendingPathComponent("Projects/app"), scope: .local)
-    _ = try? ClientWiring.unwire(claude)
     check(
       "and revoked once nothing carries it, its sessions ended",
       ClientWiring.tokens.client(for: shared) == nil && ended == ["cursor", "claude-code"])
+
+    // The other order: the user scope still holds the token when a folder goes.
+    reset()
+    _ = try? ClientWiring.switchToHTTP(claude)
+    _ = try? ClientWiring.configureLocal(scratchHome.appendingPathComponent("Projects/app"))
+    let stillWired = token("claude-code")
+    _ = try? ClientWiring.unwire(
+      folder: scratchHome.appendingPathComponent("Projects/app"), scope: .local)
+    check(
+      "unwiring a folder keeps a token the user scope still carries",
+      ClientWiring.tokens.client(for: stillWired) == "claude-code"
+        && ended == ["cursor", "claude-code"])
 
     // A bridge client has no token to revoke, and unwiring it mints none.
     reset()

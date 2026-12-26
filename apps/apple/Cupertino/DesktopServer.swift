@@ -37,14 +37,15 @@ nonisolated enum DesktopServer {
         readResource(uri, id: id, surface: surface, writesAllowed: writesAllowed, scope: scope)
       },
       call: { name, args, id in
-        let reply = cancellable(name, id: id) {
-          call(
-            name, args: args, id: id, surface: surface, writesAllowed: writesAllowed, scope: scope)
-        }
         // Any call keeps an open session alive, reads included: an agent reading
         // the tree between two presses is still driving. See `DrivingSession`.
-        DrivingSession.touch()
-        return reply
+        DrivingSession.during {
+          cancellable(name, id: id) {
+            call(
+              name, args: args, id: id, surface: surface, writesAllowed: writesAllowed,
+              scope: scope)
+          }
+        }
       })
   }
 
@@ -2091,6 +2092,9 @@ nonisolated enum DesktopServer {
     if pinnedVerbs.contains(tool), let pid = args["pid"], processId(pid) == nil {
       return pidShape
     }
+    if ["click", "hover", "drag", "scroll"].contains(tool), let far = pointPastAnyDisplay(args) {
+      return far
+    }
     switch tool {
     case "press", "show_menu", "select", "focus", "raise_window":
       return missing("handle") ? "The 'handle' argument is required." : nil
@@ -2558,7 +2562,6 @@ nonisolated enum DesktopServer {
         guard sleepUnlessCancelled(Double(ms) / 1000) else {
           return stopped("Called off during step \(number)'s wait.")
         }
-        DrivingSession.touch()
         results.append(["step": number, "tool": tool, "waitedMs": ms])
         continue
       }
@@ -2575,14 +2578,12 @@ nonisolated enum DesktopServer {
           return stopped(
             "Called off once step \(number) had found its element, before it acted on it.")
         }
-        DrivingSession.touch()
         arguments["handle"] = resolved
         for key in ["match", "waitMs", "index"] { arguments.removeValue(forKey: key) }
       }
       let reply = call(
         "apple_desktop_\(tool)", args: arguments, id: nil, surface: surface,
         writesAllowed: writesAllowed, scope: scope)
-      DrivingSession.touch()
       let (text, isError) = toolText(reply)
       guard !isError else { return stopped(text) }
       var result: [String: Any] = [
@@ -2672,6 +2673,25 @@ nonisolated enum DesktopServer {
     }
     try requireOnWindow(of: owner, at: point, verb: verb)
     return owner
+  }
+
+  /// A verb's point, its `from` or its `to` past where any display can be, or nil.
+  ///
+  /// Every refusal further on prints the point as whole numbers, and `Int` traps on
+  /// a double it cannot hold: `x: 1e300` in one call took the whole app with it.
+  private static func pointPastAnyDisplay(_ args: [String: Any]) -> String? {
+    let ends = [args, args["from"] as? [String: Any], args["to"] as? [String: Any]]
+    for spec in ends.compactMap({ $0 }) {
+      for key in ["x", "y"] {
+        guard let value = spec[key] as? Double, !(abs(value) <= AppChannel.maxCoordinate) else {
+          continue
+        }
+        return
+          "'\(key)' is \(value), which is past any display: points are screen points within "
+          + "±\(Int(AppChannel.maxCoordinate))."
+      }
+    }
+    return nil
   }
 
   /// Polled rather than read once, because the window list trails the focus.

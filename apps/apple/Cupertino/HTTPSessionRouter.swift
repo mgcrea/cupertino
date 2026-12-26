@@ -5,10 +5,13 @@ nonisolated enum PostOutcome: Equatable {
   /// No requests in it: write `lines` to the child and answer `202 Accepted`.
   /// The lines are carried so a batch of notifications reaches the child one
   /// line per member, as `.stream`'s do.
-  case accepted(lines: [Data])
+  ///
+  /// `closing` names the POST streams a `notifications/cancelled` in it left
+  /// with nothing to wait for: end them once the lines are down.
+  case accepted(lines: [Data], closing: [Int] = [])
   /// Write `lines` to the child, in order, and answer this POST as SSE. Never
   /// empty.
-  case stream(lines: [Data])
+  case stream(lines: [Data], closing: [Int] = [])
   /// Answer `status` and write nothing. `reason` is for the log.
   case invalid(status: Int, reason: String)
 }
@@ -76,7 +79,10 @@ nonisolated struct HTTPSessionRouter {
     }
 
     let lines = messages.map(\.line)
-    guard !ids.isEmpty else { return .accepted(lines: lines) }
+    // Before this body's own requests are added, so what is closed is a stream
+    // from an earlier POST.
+    let closing = messages.compactMap { cancel($0.frame) }
+    guard !ids.isEmpty else { return .accepted(lines: lines, closing: closing) }
 
     for message in messages where message.frame.kind == .request {
       guard let id = message.frame.id else { continue }
@@ -87,7 +93,7 @@ nonisolated struct HTTPSessionRouter {
         tokenOf[id] = token
       }
     }
-    return .stream(lines: lines)
+    return .stream(lines: lines, closing: closing)
   }
 
   /// Where one line from the child goes, and whether a POST stream is done.
@@ -95,14 +101,8 @@ nonisolated struct HTTPSessionRouter {
     let frame = McpFrame.parse(line)
     if frame.kind == .response {
       guard let id = frame.id, let stream = pending[id] else { return [.dropped] }
-      forget(id)
-      var deliveries: [Delivery] = [.toStream(stream, line)]
-      waiting[stream]?.remove(id)
-      if waiting[stream]?.isEmpty == true {
-        waiting[stream] = nil
-        deliveries.append(.closeStream(stream))
-      }
-      return deliveries
+      let answered: [Delivery] = [.toStream(stream, line)]
+      return settle(id, on: stream) ? answered + [.closeStream(stream)] : answered
     }
     if frame.kind == .notification, frame.method == "notifications/progress",
       let token = Self.progressToken(inNotification: frame.params),
@@ -123,6 +123,50 @@ nonisolated struct HTTPSessionRouter {
     if getStream == stream { getStream = nil }
     guard let ids = waiting.removeValue(forKey: stream) else { return }
     for id in ids { forget(id) }
+  }
+
+  /// The session is over: every request still waiting is answered with an
+  /// error, and its stream closed. A client reads a stream that ends without
+  /// the response it is for as a call still running, and waits out its own
+  /// timeout.
+  mutating func endAll() -> [Delivery] {
+    var deliveries: [Delivery] = []
+    for (stream, ids) in waiting.sorted(by: { $0.key < $1.key }) {
+      for id in ids {
+        var error = Data(#"{"jsonrpc":"2.0","id":"#.utf8)
+        error.append(id)
+        // The code the SDK gives a call whose connection closed.
+        error.append(
+          Data(
+            #","error":{"code":-32000,"message":"The session ended before this request was answered."}}"#
+              .utf8))
+        deliveries.append(.toStream(stream, error))
+      }
+      deliveries.append(.closeStream(stream))
+      closeStream(stream)
+    }
+    return deliveries
+  }
+
+  /// A `notifications/cancelled` for a pending request: nothing more is due for
+  /// it, since a cancelled request is answered with nothing. The POST stream
+  /// that leaves with nothing to wait for, if any.
+  private mutating func cancel(_ frame: McpFrame) -> Int? {
+    guard frame.kind == .notification, frame.method == "notifications/cancelled",
+      let requestID = (frame.params as? [String: Any])?["requestId"],
+      let id = McpFrame.wireID(requestID), let stream = pending[id]
+    else { return nil }
+    return settle(id, on: stream) ? stream : nil
+  }
+
+  /// `id` is done, answered or cancelled. True when its stream has nothing
+  /// left to wait for.
+  private mutating func settle(_ id: Data, on stream: Int) -> Bool {
+    forget(id)
+    waiting[stream]?.remove(id)
+    guard waiting[stream]?.isEmpty == true else { return false }
+    waiting[stream] = nil
+    return true
   }
 
   private mutating func forget(_ id: Data) {

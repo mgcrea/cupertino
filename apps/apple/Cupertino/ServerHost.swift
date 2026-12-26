@@ -503,7 +503,15 @@ nonisolated final class ServerHost: @unchecked Sendable {
   /// It never touches a client config itself: the Settings field asks
   /// `ClientWiring.rewireAll` afterwards, where that runs, and elsewhere
   /// entries naming the old port read as stale until Update rewrites them.
+  ///
+  /// Refused on a copy that is not the host, one that lost the lock or was
+  /// evicted: `start` leaves HTTP off there, and two copies each answering half
+  /// the clients is what that prevents.
   func moveHTTP(to port: Int) -> String? {
+    guard listener.withLock({ $0.fd >= 0 }) else {
+      return "This copy of Cupertino is not serving, so its port was not changed. "
+        + "See the main window."
+    }
     let tokens = Self.httpOverride?.tokens ?? HTTPTokens.shared
     let next = HTTPListener(port: port, tokens: tokens, host: self)
     do {

@@ -733,6 +733,18 @@ nonisolated private final class HTTPSession: @unchecked Sendable {
     /// `fd` is closed. Set by the reader, under `writeLock`.
     var closed = false
 
+    /// The router's deliveries, each with the stream it names; no data means
+    /// end it. One whose stream has gone is left out.
+    func resolve(_ deliveries: [Delivery]) -> [(SSEStream, Data?)] {
+      deliveries.compactMap { delivery in
+        switch delivery {
+        case .toStream(let id, let data): streams[id].map { ($0, data) }
+        case .closeStream(let id): streams[id].map { ($0, nil) }
+        case .dropped: nil
+        }
+      }
+    }
+
     mutating func touch() {
       activity += 1
       lastActive = DispatchTime.now().uptimeNanoseconds
@@ -772,31 +784,49 @@ nonisolated private final class HTTPSession: @unchecked Sendable {
   /// Routes one POST body and writes its lines to the host. A stream's head
   /// is written on the connection before any line goes down, so no answer
   /// can reach the stream ahead of it.
+  ///
+  /// A stream the body's cancel leaves with no answer due is ended after the
+  /// lines are down, and outside the write lock: it is another connection's,
+  /// and a slow client there must not hold up this session's requests.
   func post(_ body: Data, stream id: Int, fd connection: Int32, head: Data) -> Posted {
+    let (posted, cancelled) = route(body, stream: id, fd: connection, head: head)
+    for stream in cancelled { stream.finish() }
+    return posted
+  }
+
+  private func route(_ body: Data, stream id: Int, fd connection: Int32, head: Data)
+    -> (Posted, cancelled: [SSEStream])
+  {
     writeLock.lock()
     defer { writeLock.unlock() }
-    let decided = state.withLock { state -> (PostOutcome, SSEStream?)? in
+    let decided = state.withLock { state -> (PostOutcome, SSEStream?, [SSEStream])? in
       guard !state.closed, state.ending == nil else { return nil }
       state.touch()
       assert(
         !state.router.openPosts.contains(id), "a stream id is posted on once, never while pending")
       let outcome = state.router.post(body, stream: id)
-      guard case .stream = outcome else { return (outcome, nil) }
-      let stream = SSEStream(fd: connection)
-      stream.open(head)
-      state.streams[id] = stream
-      return (outcome, stream)
+      switch outcome {
+      case .invalid:
+        return (outcome, nil, [])
+      case .accepted(_, let closing):
+        return (outcome, nil, closing.compactMap { state.streams[$0] })
+      case .stream(_, let closing):
+        let stream = SSEStream(fd: connection)
+        stream.open(head)
+        state.streams[id] = stream
+        return (outcome, stream, closing.compactMap { state.streams[$0] })
+      }
     }
-    guard let (outcome, stream) = decided else { return .gone }
+    guard let (outcome, stream, cancelled) = decided else { return (.gone, []) }
     switch outcome {
     case .invalid(let status, let reason):
-      return .invalid(status, reason)
-    case .accepted(let lines):
+      return (.invalid(status, reason), [])
+    case .accepted(let lines, _):
       writeLines(lines)
-      return .accepted
-    case .stream(let lines):
+      return (.accepted, cancelled)
+    case .stream(let lines, _):
       writeLines(lines)
-      return stream.map(Posted.stream) ?? .gone
+      return (stream.map(Posted.stream) ?? .gone, cancelled)
     }
   }
 
@@ -883,6 +913,13 @@ nonisolated private final class HTTPSession: @unchecked Sendable {
     hostLog(surface, .info, "HTTP session \(short) ending: \(reason)")
   }
 
+  /// Outside the lock: each send may wait on a slow client.
+  private static func deliver(_ deliveries: [(SSEStream, Data?)]) {
+    for (stream, data) in deliveries {
+      if let data { stream.send(data) } else { stream.finish() }
+    }
+  }
+
   /// The session end's lines, to the streams the router names, until it ends.
   func readLoop() {
     var lines = LineBuffer()
@@ -894,32 +931,24 @@ nonisolated private final class HTTPSession: @unchecked Sendable {
       for line in lines.append(Data(buffer[0..<n])) {
         // Decided under the lock, written outside it, so a slow client holds
         // up its own session's events and never the lock other requests take.
-        let deliveries = state.withLock { state -> [(SSEStream, Data?)] in
-          state.router.fromChild(line).compactMap { delivery in
-            switch delivery {
-            case .toStream(let id, let data): state.streams[id].map { ($0, data) }
-            case .closeStream(let id): state.streams[id].map { ($0, nil) }
-            case .dropped: nil
-            }
-          }
-        }
-        for (stream, data) in deliveries {
-          if let data { stream.send(data) } else { stream.finish() }
-        }
+        Self.deliver(state.withLock { $0.resolve($0.router.fromChild(line)) })
       }
     }
 
     // End of stream: the host ended the session, or this side did. Closed
     // under the write lock, so no POST is mid-write on it.
     writeLock.lock()
-    let (streams, reason) = state.withLock { state -> ([SSEStream], String?) in
+    let (owed, streams, reason) = state.withLock {
+      state -> ([(SSEStream, Data?)], [SSEStream], String?) in
       state.closed = true
       close(fd)
+      let owed = state.resolve(state.router.endAll())
       let open = Array(state.streams.values)
       state.streams = [:]
-      return (open, state.ending)
+      return (owed, open, state.ending)
     }
     writeLock.unlock()
+    Self.deliver(owed)
     for stream in streams { stream.finish() }
     listener?.forget(self)
     if reason == nil { hostLog(surface, .info, "HTTP session \(short) ended by the host") }

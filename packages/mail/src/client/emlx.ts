@@ -8,15 +8,17 @@ import {
   readSync,
   statSync,
 } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, relative, sep } from "node:path";
 
 import { AttachmentNotStoredError, PreconditionError } from "./errors.js";
 import {
+  attachmentParts,
   bestBody,
   hasContent,
   listAttachments,
   parsePart,
   partBytes,
+  partNumbers,
   sameAttachmentName,
   summaryHeaders,
   type Attachment,
@@ -397,9 +399,11 @@ export const readEmlx = (
    * caller whether the bytes are on disk, or apple_mail_save_attachment will
    * have to ask Mail to download them.
    */
-  const attachments = listAttachments(root).map((a) => {
-    if (a.inline || !a.filename) return { ...a, retrievable: a.inline };
-    const sidecar = locateSidecar(path, opts.rowid ?? -1, a.filename);
+  const parts = attachmentParts(root);
+  const attachments = listAttachments(root).map((a, at) => {
+    const part = parts[at];
+    if (a.inline || !part) return { ...a, retrievable: a.inline };
+    const sidecar = locateSidecar(path, opts.rowid ?? -1, root, part);
     if (!sidecar) return { ...a, sizeBytes: null, retrievable: false };
     try {
       return { ...a, sizeBytes: statSync(sidecar).size, retrievable: true };
@@ -667,7 +671,7 @@ export const extractAttachment = (
   // a variable depth (the shard is the digits of rowid/1000, so 5607 nests one
   // level and 198577 nests three), which is precisely what a fixed number of
   // `..` hops got wrong.
-  const hit = locateSidecar(emlxPath, rowid, filename);
+  const hit = locateSidecar(emlxPath, rowid, root, match);
   if (hit) return { bytes: readFileSync(hit), from: "sidecar" };
 
   throw new AttachmentNotStoredError(
@@ -685,14 +689,37 @@ export const extractAttachment = (
  * The message sits at a variable depth — the shard is the digits of rowid/1000,
  * so 5607 nests one level and 198577 nests three — which is exactly what a
  * fixed number of `..` hops got wrong.
+ *
+ * Under it each file is in a folder named after its part's number, and the name
+ * alone settles it only while one part has it: two pasted screenshots are both
+ * `image.png`. Then the number decides, and only when every such folder is one
+ * of those parts' numbers. Null otherwise: the wrong file, given as this one, is
+ * worse than none, since a rebuilt draft replaces the original.
  */
-export const locateSidecar = (emlxPath: string, rowid: number, filename: string): string | null => {
+export const locateSidecar = (
+  emlxPath: string,
+  rowid: number,
+  root: MimePart,
+  part: MimePart,
+): string | null => {
+  const { filename } = part;
+  if (!filename) return null;
+  const numbers = partNumbers(root);
+  const namesakes = attachmentParts(root).filter(
+    (p) => p.filename !== null && sameAttachmentName(p.filename, filename),
+  );
   let dir = dirname(emlxPath);
   for (let depth = 0; depth < 12; depth += 1) {
-    const root = join(dir, "Attachments", String(rowid));
-    if (existsSync(root)) {
-      const found = findNamedFile(root, filename, 0);
-      if (found) return found;
+    const tree = join(dir, "Attachments", String(rowid));
+    if (existsSync(tree)) {
+      const found = findNamedFiles(tree, filename, 0);
+      if (namesakes.length > 1) {
+        const folderOf = (path: string) => relative(tree, path).split(sep)[0];
+        const known = new Set(namesakes.map((p) => numbers.get(p)));
+        if (found.length > 0 && !found.every((path) => known.has(folderOf(path)))) return null;
+        const own = found.find((path) => folderOf(path) === numbers.get(part));
+        if (own) return own;
+      } else if (found[0]) return found[0];
     }
     const parent = dirname(dir);
     if (parent === dir) break;
@@ -701,22 +728,23 @@ export const locateSidecar = (emlxPath: string, rowid: number, filename: string)
   return null;
 };
 
-/** Find a file by name anywhere under `root`. Depth-limited; the tree is shallow. */
-const findNamedFile = (root: string, filename: string, depth: number): string | null => {
-  if (depth > 4) return null;
+/** Every file of this name anywhere under `root`. Depth-limited; the tree is shallow. */
+const findNamedFiles = (root: string, filename: string, depth: number): string[] => {
+  if (depth > 4) return [];
+  const found: string[] = [];
   for (const entry of safeReaddir(root)) {
     const full = join(root, entry);
-    if (sameAttachmentName(entry, filename)) return full;
+    if (sameAttachmentName(entry, filename)) {
+      found.push(full);
+      continue;
+    }
     try {
-      if (statSync(full).isDirectory()) {
-        const hit = findNamedFile(full, filename, depth + 1);
-        if (hit) return hit;
-      }
+      if (statSync(full).isDirectory()) found.push(...findNamedFiles(full, filename, depth + 1));
     } catch {
       // Raced with Mail, or unreadable. Keep looking.
     }
   }
-  return null;
+  return found;
 };
 
 const safeReaddir = (dir: string): string[] => {

@@ -808,7 +808,26 @@
     } else if (el.isContentEditable) {
       el.textContent = text;
     } else {
+      const before = el.value;
       setValue(el, text);
+      // A date, time or number input keeps "" in place of a value it cannot
+      // parse, without a word: the answer would be `{filled}` over a field this
+      // had just emptied.
+      if (text !== "" && el.value === "") {
+        setValue(el, before);
+        const type = String(el.type || "").toLowerCase();
+        throw new Error(
+          'Element "' +
+            id +
+            '" did not take "' +
+            text +
+            '": ' +
+            (VALUE_FORMATS[type]
+              ? "a " + type + " field takes " + VALUE_FORMATS[type] + "."
+              : "the browser discarded it as not a valid value for this field.") +
+            " What it held is unchanged.",
+        );
+      }
     }
     el.dispatchEvent(new Event("input", { bubbles: true }));
     el.dispatchEvent(new Event("change", { bubbles: true }));
@@ -816,6 +835,16 @@
       ? { filled: id, label: label(el) }
       : { filled: id, label: label(el), chose };
   }
+
+  /** What the inputs that parse their value take, whatever format they show it in. */
+  const VALUE_FORMATS = {
+    date: "YYYY-MM-DD",
+    time: "HH:MM, on a 24-hour clock",
+    "datetime-local": "YYYY-MM-DDTHH:MM",
+    month: "YYYY-MM",
+    week: "YYYY-Www, such as 2026-W05",
+    number: "a plain number, such as 1234.5",
+  };
 
   /**
    * Put files into a file field, as choosing them in the file picker does.
@@ -897,7 +926,8 @@
   /**
    * Whether `accept` lets a file in, read the way the picker reads it: a
    * `.ext` token by name, `type/*` by family, anything else as a whole type.
-   * No `accept` takes anything.
+   * No `accept` takes anything. So does a wildcard for every type, which is not
+   * a type but which pages write, and the picker reads as no restriction.
    */
   function accepts(accept, file) {
     if (!accept) return true;
@@ -908,14 +938,19 @@
       .split(",")
       .map((t) => t.trim())
       .filter(Boolean)
-      .some((token) =>
-        token.startsWith(".")
-          ? name.endsWith(token)
-          : token.endsWith("/*")
-            ? type.startsWith(token.slice(0, -1))
-            : type === token,
-      );
+      .some((token) => {
+        if (token === "*" || token === "*/*") return true;
+        if (token.startsWith(".")) return name.endsWith(token);
+        if (token.endsWith("/*")) return type.startsWith(token.slice(0, -1));
+        return type === (TYPE_ALIASES[token] || token);
+      });
   }
+
+  /** Types pages ask for by a name other than the one the file carries. */
+  const TYPE_ALIASES = {
+    "image/jpg": "image/jpeg",
+    "application/x-zip-compressed": "application/zip",
+  };
 
   /** One `{name, type, lastModified, data}` from the server, as a `File`. */
   function toFile(f) {

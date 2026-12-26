@@ -127,8 +127,8 @@ const mapItem = (pk: number, lat: number, lon: number): string => `
 
 const favorite = (pk: number, lat: number, lon: number, name: string, id: string | null) => `
   ${mapItem(100 + pk, lat, lon)}
-  INSERT INTO ZFAVORITEITEM (Z_PK, Z_ENT, Z_OPT, ZMAPITEM, ZLATITUDE, ZLONGITUDE, ZMAPITEMNAME, ZIDENTIFIER)
-    VALUES (${pk}, ${ENT.favoriteItem}, 1, ${100 + pk}, ${lat}, ${lon}, '${name}', ${id ? blob(id) : "NULL"});
+  INSERT INTO ZFAVORITEITEM (Z_PK, Z_ENT, Z_OPT, ZTYPE, ZMAPITEM, ZLATITUDE, ZLONGITUDE, ZMAPITEMNAME, ZIDENTIFIER)
+    VALUES (${pk}, ${ENT.favoriteItem}, 1, 1, ${100 + pk}, ${lat}, ${lon}, '${name}', ${id ? blob(id) : "NULL"});
 `;
 
 const savedPlace = (pk: number, lat: number, lon: number, name: string, id: string | null) => `
@@ -1276,5 +1276,55 @@ describe("diagnostics", () => {
     const npm = await lanesOf(await connect({ writes: false, lane: null }));
     expect(npm.writes.tools).toEqual([]);
     expect(npm.writes.route).toBe("off");
+  });
+});
+
+// ── a store that changes under an open connection ────────────────────────────
+
+describe("reading a store Maps writes to after it was opened", () => {
+  /*
+   * An entity's row count, the membership key and each field's column are
+   * resolved from the rows there are. A server lives for hours, so resolving
+   * them once left a first favourite, or a first Guide, unread until a restart.
+   */
+  it("reads the first favourite saved after an empty read", () => {
+    const path = emptyStore();
+    const maps = new AppleMapsClient({
+      config: loadConfig({ APPLE_MAPS_INDEX_MODE: "ro", APPLE_MAPS_STORE: path }),
+      home: "/nonexistent-home",
+      lane: null,
+    });
+    try {
+      expect(maps.places("favorite", { limit: 10 }).places).toEqual([]);
+      exec(path, favorite(1, 48.1, 2.2, "Test Café", FAV_ID));
+      expect(maps.places("favorite", { limit: 10 }).places).toMatchObject([
+        { name: "Test Café", latitude: 48.1 },
+      ]);
+    } finally {
+      maps.close();
+    }
+  });
+
+  /* An emptied Guide leaves no count to prove the key by, which does not unprove it. */
+  it("still knows how places are filed once the last filed one is removed", () => {
+    const path = emptyStore();
+    exec(
+      path,
+      `INSERT INTO ZCOLLECTION (Z_PK, Z_ENT, Z_OPT, ZTITLE, ZPLACESCOUNT) VALUES (1, 6, 1, 'G', 1);
+       ${savedPlace(1, 48.1, 2.2, "Test Café", SAVED_ID)}
+       INSERT INTO Z_6PLACES (Z_6COLLECTIONS, Z_7PLACES) VALUES (1, 1);`,
+    );
+    const maps = new AppleMapsClient({
+      config: loadConfig({ APPLE_MAPS_INDEX_MODE: "ro", APPLE_MAPS_STORE: path }),
+      home: "/nonexistent-home",
+      lane: null,
+    });
+    try {
+      expect(maps.collections({ limit: 10 }).itemsEnumerable).toBe(true);
+      exec(path, "DELETE FROM Z_6PLACES; UPDATE ZCOLLECTION SET ZPLACESCOUNT = 0;");
+      expect(maps.collections({ limit: 10 }).itemsEnumerable).toBe(true);
+    } finally {
+      maps.close();
+    }
   });
 });

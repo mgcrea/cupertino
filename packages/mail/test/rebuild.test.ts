@@ -1,4 +1,12 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 
@@ -525,6 +533,50 @@ describe("rebuilding a closed reply draft", () => {
     expect(basename(dir)).toMatch(/^cupertino-rebuild-/);
     expect(filesSeen).toEqual([{ path: args.attachments[0], existed: true }]);
     expect(existsSync(dir)).toBe(false);
+  });
+
+  /* Stripped to disk under one name each; the draft deleted after is the only other copy. */
+  it("carries each of two files of the same name over, not the first one twice", async () => {
+    const box = join(scratch, "same-name");
+    const image = ["--MIX", 'Content-Disposition: attachment; filename="image.png"', "", " "];
+    const partial = emlx(
+      [
+        "From: Olivier Louvignes <olivier@example.com>",
+        'Content-Type: multipart/mixed; boundary="MIX"',
+        `Subject: ${SUBJECT}`,
+        "To: Ann Example <ann@example.com>",
+        "",
+        "--MIX",
+        "Content-Type: text/html; charset=utf-8",
+        "",
+        "<html><body><div>Two shots.</div></body></html>",
+        ...image,
+        ...image,
+        "--MIX--",
+        "",
+      ].join("\n"),
+    );
+    const path = join(box, "Messages", "42.partial.emlx");
+    mkdirSync(dirname(path), { recursive: true });
+    copyFileSync(partial, path);
+    for (const [number, bytes] of [
+      ["2", "first"],
+      ["3", "second"],
+    ] as const) {
+      const dir = join(box, "Attachments", String(TARGET.id), number);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "image.png"), bytes);
+    }
+    const { deps, lane } = world({ path, newQuote: null });
+    const carried: string[] = [];
+    const answer = lane.editComposer;
+    lane.editComposer = async (args) => {
+      for (const file of args.attachments ?? []) carried.push(readFileSync(file, "utf8"));
+      return answer(args);
+    };
+    const result = await rebuildDraft(deps, TARGET, { facts: { ...FACTS, isReply: false } });
+    expect(result).toMatchObject({ replaced: true, attachmentsKept: 2 });
+    expect(carried).toEqual(["first", "second"]);
   });
 
   it("adds new files after the draft's own", async () => {

@@ -864,6 +864,27 @@ struct DesktopCheck {
       resolvedFailed && !resolvedText.contains("Called off")
         && (json(resolvedText)?["failed"] as? [String: Any])?["step"] as? Int == 1)
 
+    // ─── points no display has ──────────────────────────────────────────────
+    //
+    // Refused before the verb runs: a refusal further on makes the point a whole
+    // number to print it, which traps, and the trap takes the whole app with it.
+    let far: [String: Any] = ["x": 1e300, "y": 1.0]
+    let near: [String: Any] = ["x": 10.0, "y": -20.0]
+    let finder = ["bundleId": "com.apple.finder"]
+    for (tool, args) in [
+      ("click", far), ("hover", far), ("hover", ["from": far].merging(near) { $1 }),
+      ("drag", ["from": far, "to": near]), ("drag", ["from": near, "to": far]),
+      ("scroll", ["dy": 1.0].merging(far) { $1 }),
+    ] as [(String, [String: Any])] {
+      let problem = DesktopServer.argumentProblem(tool, args.merging(finder) { $1 })
+      check(
+        "a \(tool) at a point past any display is refused as an argument",
+        problem?.contains("past any display") == true)
+    }
+    check(
+      "a click on a display left of or above the main one is not",
+      DesktopServer.argumentProblem("click", near.merging(finder) { $1 }) == nil)
+
     // ─── match in a step, and wait_for ──────────────────────────────────────
     //
     // Refusals before anything runs, and one run whose match looks in an
@@ -1103,6 +1124,26 @@ struct DesktopCheck {
       DrivingSession.sweep(now: opened.addingTimeInterval(quiet.idleRelease + 1), settings: quiet)?
         .reason == .idle && DrivingSession.target() == nil)
     check("a session ended by idle release lets the display sleep", !keepsDisplayAwake())
+
+    // A call can outlast the idle limit by itself: a wait, a long `type`. The
+    // wait here is short and the sweep is asked about a moment past the limit.
+    try? DrivingSession.admit(driven, settings: quiet)
+    let waited = DispatchSemaphore(value: 0)
+    Thread {
+      _ = callText("apple_desktop_run", ["steps": [["tool": "wait", "ms": 1_000]]], writes: true)
+      waited.signal()
+    }.start()
+    Thread.sleep(forTimeInterval: 0.3)
+    func pastTheLimit() -> DrivingSession.Reason? {
+      DrivingSession.sweep(
+        now: Date().addingTimeInterval(quiet.idleRelease + 1), settings: quiet)?.reason
+    }
+    check(
+      "a session is not idle while a call is still running",
+      pastTheLimit() == nil && DrivingSession.target() == driven)
+    check(
+      "and is once that call has ended and none has followed",
+      waited.wait(timeout: .now() + 5) == .success && pastTheLimit() == .idle)
 
     let client = UUID()
     Thread.current.threadDictionary[DrivingSession.connectionKey] = client

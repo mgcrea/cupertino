@@ -1835,13 +1835,37 @@ struct HostCheck {
       let read = pid.map { Stub.lines(of: $0, count: 4, within: 5).last } == slow
       writes(false)
       ServerHost.shared.settingsChanged()
+      // The error first: a stream that only ends leaves the client's call
+      // running until its own timeout.
+      var answer: [String: Any]?
+      if case .message(let line) = session.probe.event(within: 5) {
+        answer = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any]
+      }
       let ended = session.probe.event(within: 5) == .ended
       check(
-        "HTTP: narrowed setting ends open POST streams",
-        streaming && read && ended)
+        "HTTP: narrowed setting answers open POST streams with an error and ends them",
+        streaming && read && (answer?["id"] as? Int) == 10 && answer?["error"] != nil && ended)
       writes(true)
     } else {
       check("HTTP: narrowed setting ends open POST streams (could not open one)", false)
+    }
+
+    if let session = HTTPMCP(port: httpPort), session.open(),
+      let canceller = HTTPMCP(port: httpPort)
+    {
+      canceller.id = session.id
+      let slow =
+        #"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"stub_echo","arguments":{"delayMs":20000}}}"#
+      session.probe.request("POST", "/s/mail", headers: session.headers, body: Data(slow.utf8))
+      let streaming = session.probe.head(within: 5) == 200
+      let cancelled = canceller.post(
+        #"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":10}}"#)
+      check(
+        "HTTP: a cancelled call's stream ends",
+        streaming && cancelled.status == 202 && session.probe.event(within: 5) == .ended)
+      _ = canceller.delete()
+    } else {
+      check("HTTP: a cancelled call's stream ends (could not open one)", false)
     }
 
     HTTPListener.getCloseGrace = 1
@@ -2147,6 +2171,10 @@ struct HostCheck {
     check(
       "and the refusal names the holder it read from the lock file",
       (heldBy ?? nil)?.contains("pid \(getpid())") == true)
+    check(
+      "and it cannot be made to serve HTTP by moving its port",
+      second.moveHTTP(to: httpPorts[1]) != nil && second.httpListener == nil
+        && HTTPProbe(port: httpPorts[1]) == nil)
     second.stop()
     check(
       "stopping the second copy leaves the first copy's socket in place",
@@ -2195,6 +2223,9 @@ struct HostCheck {
       "and its HTTP listener stops with it, so only one copy serves",
       polled({ ServerHost.shared.httpListener == nil }, until: { $0 })
         && HTTPProbe(port: httpPort) == nil)
+    check(
+      "and moving the port does not bring it back",
+      ServerHost.shared.moveHTTP(to: httpPorts[1]) != nil && ServerHost.shared.httpListener == nil)
 
     // ─── stopping ───────────────────────────────────────────────────────────
 

@@ -157,6 +157,8 @@ type SavedDraft = {
   html: string | null;
   plain: string | null;
   files: MimePart[];
+  /** The whole message, which `files` are parts of. */
+  root: MimePart;
 };
 
 /**
@@ -247,6 +249,7 @@ const readDraft = (path: string): SavedDraft => {
     html: htmlParts.length > 0 ? htmlParts.join("") : null,
     plain,
     files,
+    root,
   };
 };
 
@@ -531,7 +534,7 @@ export const rebuildDraft = async (
     for (const part of ownFiles) {
       let bytes: Buffer | null = partBytes(part);
       if (!hasContent(bytes)) {
-        const sidecar = part.filename ? locateSidecar(file.path, target.id, part.filename) : null;
+        const sidecar = locateSidecar(file.path, target.id, saved.root, part);
         bytes = sidecar ? readFileSync(sidecar) : null;
       }
       if (!bytes) {

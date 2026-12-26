@@ -161,9 +161,12 @@ export class AppleMapsClient {
     });
   }
 
-  /** Open the store, once, lazily. Every read goes through here. */
+  /** Open the store, once, lazily. Every read goes through here, and sees what Maps wrote since. */
   store(): MapsStore {
-    if (this.#store) return this.#store;
+    if (this.#store) {
+      this.#store.refresh();
+      return this.#store;
+    }
     if (this.#storeError !== null) throw new MapsStoreUnavailableError(this.#storeError);
 
     const located = this.located();

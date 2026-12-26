@@ -541,10 +541,32 @@ export const hasContent = (bytes: Buffer): boolean => {
   return false;
 };
 
-export const listAttachments = (root: MimePart): Attachment[] => {
-  const found: Attachment[] = [];
+/** The parts `listAttachments` reports, in the order it reports them. */
+export const attachmentParts = (root: MimePart): MimePart[] => {
+  const found: MimePart[] = [];
   walk(root, (p) => {
-    if (!isAttachmentPart(p) || p.contentType.startsWith("multipart/")) return;
+    if (isAttachmentPart(p) && !p.contentType.startsWith("multipart/")) found.push(p);
+  });
+  return found;
+};
+
+/**
+ * Every leaf part's number, as IMAP counts them (RFC 3501 6.4.5): "2", or "1.2"
+ * for the second part of a first part that is itself a multipart.
+ */
+export const partNumbers = (root: MimePart): Map<MimePart, string> => {
+  const numbers = new Map<MimePart, string>();
+  const visit = (part: MimePart, path: string): void => {
+    if (part.parts.length === 0) numbers.set(part, path || "1");
+    for (const [at, child] of part.parts.entries())
+      visit(child, path ? `${path}.${at + 1}` : `${at + 1}`);
+  };
+  visit(root, "");
+  return numbers;
+};
+
+export const listAttachments = (root: MimePart): Attachment[] =>
+  attachmentParts(root).map((p) => {
     // Measure the DECODED payload. `raw` is still transfer-encoded, so a base64
     // part would otherwise report roughly 4/3 of its true size.
     const decoded = partBytes(p);
@@ -559,16 +581,14 @@ export const listAttachments = (root: MimePart): Attachment[] => {
     // records the base64-ENCODED length, so a 164156-byte PDF advertises 224634.
     // The exact size comes from statting the sidecar file, which the emlx layer
     // does because it is the part that knows where the message lives on disk.
-    found.push({
+    return {
       filename: p.filename,
       contentType: p.contentType,
       contentId: p.contentId,
       sizeBytes: present ? decoded.length : null,
       inline: present,
-    });
+    };
   });
-  return found;
-};
 
 /** The headers worth surfacing, decoded. */
 export const summaryHeaders = (root: MimePart): Record<string, string | null> => {
