@@ -1814,6 +1814,48 @@ struct HostCheck {
       check("HTTP: restart gives 404 then a fresh session works (could not open one)", false)
     }
 
+    // Stopping, which is also quitting and moving the port, with calls waiting.
+    let slowCall =
+      #"{"jsonrpc":"2.0","id":30,"method":"tools/call","params":{"name":"stub_echo","arguments":{"delayMs":20000}}}"#
+    if let session = HTTPMCP(port: httpPort), session.open() {
+      session.probe.request("POST", "/s/mail", headers: session.headers, body: Data(slowCall.utf8))
+      let streaming = session.probe.head(within: 5) == 200
+      let began = Date()
+      http?.stop()
+      let took = Date().timeIntervalSince(began)
+      var answer: [String: Any]?
+      if case .message(let line) = session.probe.event(within: 2) {
+        answer = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any]
+      }
+      let code = (answer?["error"] as? [String: Any])?["code"] as? Int
+      check(
+        "HTTP: stopping answers a waiting call with an error before it closes",
+        streaming && (answer?["id"] as? Int) == 30 && code == -32000
+          && session.probe.event(within: 2) == .ended)
+      check("HTTP: and at once when the client reads (\(Int(took * 1000)) ms)", took < 0.4)
+      try? http?.start()
+    } else {
+      check("HTTP: stopping answers a waiting call (could not open one)", false)
+    }
+
+    // A client that asks for a lot and reads nothing: the answer fills the
+    // socket, and the write of it blocks.
+    if let session = HTTPMCP(port: httpPort), session.open() {
+      let large =
+        #"{"jsonrpc":"2.0","id":31,"method":"tools/call","params":{"name":"stub_echo","arguments":{"replyBytes":33554432}}}"#
+      session.probe.request("POST", "/s/mail", headers: session.headers, body: Data(large.utf8))
+      Thread.sleep(forTimeInterval: 2)
+      let began = Date()
+      http?.stop()
+      let took = Date().timeIntervalSince(began)
+      check(
+        "HTTP: and a client that reads nothing holds it up half a second at most "
+          + "(\(Int(took * 1000)) ms)", took > 0.4 && took < 1)
+      try? http?.start()
+    } else {
+      check("HTTP: a client that reads nothing (could not open one)", false)
+    }
+
     if let session = HTTPMCP(port: httpPort), let pid = started(session) {
       let status = session.delete()
       let after = HTTPMCP(port: httpPort)

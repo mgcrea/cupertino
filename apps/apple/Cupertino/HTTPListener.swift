@@ -193,22 +193,34 @@ nonisolated final class HTTPListener: @unchecked Sendable {
     onDedicatedThread("cupertino.http.accept") { self.acceptLoop(fd) }
   }
 
-  /// Stops accepting, ends every session and shuts every connection down.
-  /// Returns at once; the threads finish on their own.
+  /// How long `stop` waits for the calls still open to be told. In all, not
+  /// for each: it runs on the main thread, as the app quits or moves its port.
+  static let farewell: TimeInterval = 0.5
+
+  /// Stops accepting, ends every session, and shuts every connection down
+  /// once each call still waiting has been answered with an error, or after
+  /// `farewell`. A client whose connection just drops cannot tell that from a
+  /// network fault, and one that waits on is left to its own timeout.
   func stop() {
     let (fd, sessions) = state.withLock { state -> (Int32, [HTTPSession]) in
       let taken = (state.fd, Array(state.sessions.values))
       state.fd = -1  // read by acceptLoop to tell a deliberate stop from a failure
       state.bound = nil
       state.sessions = [:]
-      // Under the lock, for the reason `ServerHost.trialClients` gives: a
-      // connection thread untracks its descriptor here before closing it.
-      for connection in state.connections { shutdown(connection, SHUT_RDWR) }
       return taken
     }
     guard fd >= 0 else { return }
     close(fd)
     for session in sessions { session.end("the HTTP listener stopped") }
+    let deadline = DispatchTime.now() + Self.farewell
+    for session in sessions { _ = session.told.wait(timeout: deadline) }
+    // Under the lock, for the reason `ServerHost.trialClients` gives: a
+    // connection thread untracks its descriptor here before closing it.
+    // This also frees a session's reader still writing to a client that does
+    // not read.
+    state.withLock { state in
+      for connection in state.connections { shutdown(connection, SHUT_RDWR) }
+    }
     hostLog("cupertino", .info, "HTTP listener stopped")
   }
 
@@ -711,6 +723,8 @@ nonisolated private final class HTTPSession: @unchecked Sendable {
   let client: String
   let surface: String
   let fd: Int32
+  /// Left once every stream has been given its end, by the reader as it finishes.
+  let told = DispatchGroup()
   private weak var listener: HTTPListener?
 
   /// Held by whoever writes to `fd`, and by the reader while it closes it, so
@@ -759,6 +773,7 @@ nonisolated private final class HTTPSession: @unchecked Sendable {
     self.fd = fd
     self.listener = listener
     state = OSAllocatedUnfairLock(uncheckedState: State(router: HTTPSessionRouter(id: id)))
+    told.enter()
   }
 
   var info: HTTPSessionInfo { HTTPSessionInfo(id: id, client: client, surface: surface) }
@@ -922,6 +937,7 @@ nonisolated private final class HTTPSession: @unchecked Sendable {
 
   /// The session end's lines, to the streams the router names, until it ends.
   func readLoop() {
+    defer { told.leave() }
     var lines = LineBuffer()
     var buffer = [UInt8](repeating: 0, count: 64 * 1024)
     while true {
