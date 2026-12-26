@@ -261,6 +261,12 @@ export type AddReadingListItemResult = {
  */
 const WAIT_INTERVAL_MS = 500;
 
+/**
+ * How often the frontmost tab is looked up again while a check of it is still
+ * unanswered. Past a visible tab's poll, so a page that is there has answered.
+ */
+const FRONT_RECHECK_MS = 2_500;
+
 /** A tab whose content script predates the command it was sent. */
 class UnknownActionError extends Error {}
 
@@ -982,7 +988,9 @@ export class AppleSafariClient {
    * With no `url` the frontmost tab is looked up again for EVERY check, which
    * is what makes "click, then wait for the confirmation" work: the
    * confirmation is usually on the page the click navigated to, whose URL the
-   * caller does not know yet.
+   * caller does not know yet. A check nobody has answered is given up only once
+   * another page is in front: the one it was sent to may be gone, but a hidden
+   * tab's next poll can also be ten seconds away.
    *
    * A tab whose content script predates `find` answers "Unknown action"; it is
    * then asked for a live `read` instead and searched here, which moves the
@@ -1016,9 +1024,12 @@ export class AppleSafariClient {
       let seen: { present: boolean; excerpt?: string | undefined };
       try {
         url = input.url ?? (await this.frontmostTabUrl());
-        seen = viaRead
-          ? await this.#findByRead(url, input.text, deadline)
-          : await this.#find(url, input.text, deadline);
+        const check = viaRead
+          ? this.#findByRead(url, input.text, deadline)
+          : this.#find(url, input.text, deadline);
+        const answer = input.url === undefined ? await this.#whileInFront(url, check) : await check;
+        if (answer === null) continue;
+        seen = answer;
       } catch (error) {
         if (error instanceof UnknownActionError) {
           viaRead = true;
@@ -1058,6 +1069,22 @@ export class AppleSafariClient {
       waitedMs: Date.now() - startedAt,
       ...(lastMiss !== undefined ? { lastMiss } : {}),
     };
+  }
+
+  /** What `check` answers, or null once a page other than `url` is in front. */
+  async #whileInFront<T>(url: string, check: Promise<T>): Promise<T | null> {
+    // Given up on, it still fails at its own deadline, with nobody listening.
+    check.catch(() => undefined);
+    for (;;) {
+      const answer = await Promise.race([check, delay(FRONT_RECHECK_MS).then(() => null)]);
+      if (answer !== null) return answer;
+      try {
+        if ((await this.frontmostTabUrl()) !== url) return null;
+      } catch (error) {
+        // Loading, so with no URL yet: the next look says whether it changed.
+        if (!(error instanceof NoFrontPageError)) throw error;
+      }
+    }
   }
 
   /** One `find` check. A page that refuses it says so in an error. */
