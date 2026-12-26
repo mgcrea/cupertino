@@ -610,11 +610,16 @@ export const introspect = (db: DatabaseSync, now: number = Date.now()): StoreCap
   };
 };
 
+/** Moves when another connection commits, which is every write Maps makes. */
+const dataVersion = (db: DatabaseSync): unknown =>
+  (db.prepare("PRAGMA data_version").get() as { data_version: unknown }).data_version;
+
 export class MapsStore {
   readonly db: DatabaseSync;
-  readonly caps: StoreCapabilities;
   readonly path: string;
   readonly mode: ReadOnlyMode;
+  #caps: StoreCapabilities;
+  #version: unknown;
 
   constructor(opts: {
     db: DatabaseSync;
@@ -623,9 +628,38 @@ export class MapsStore {
     mode: ReadOnlyMode;
   }) {
     this.db = opts.db;
-    this.caps = opts.caps;
+    this.#caps = opts.caps;
     this.path = opts.path;
     this.mode = opts.mode;
+    // Null rather than the version now: a write between introspecting and here
+    // would otherwise go unseen, and the first refresh is one more introspection.
+    this.#version = null;
+  }
+
+  get caps(): StoreCapabilities {
+    return this.#caps;
+  }
+
+  /**
+   * Resolve the store again when Maps has written to it since the last time.
+   *
+   * Row counts, the membership key, the epoch and each field's column all come
+   * from the rows there are, so what was resolved from an empty table hides the
+   * first row saved into it. Called once per read, by `AppleMapsClient.store()`.
+   *
+   * The membership key is proved by the Guides' counts, so emptying the last one
+   * leaves nothing to prove it by. On the same schema the proof already made holds.
+   */
+  refresh(now?: number): void {
+    const version = dataVersion(this.db);
+    if (version === this.#version) return;
+    const { membership, collectionFk, fingerprint } = this.#caps;
+    const caps = introspect(this.db, now);
+    this.#caps =
+      caps.membership === null && caps.fingerprint === fingerprint
+        ? { ...caps, membership, collectionFk }
+        : caps;
+    this.#version = version;
   }
 
   /**
