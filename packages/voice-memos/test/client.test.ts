@@ -259,6 +259,15 @@ describe("searchRecordings", () => {
     ]);
   });
 
+  it("finds a phrase said across a break between segments, and gives both", () => {
+    const { hits } = client.searchRecordings({ query: "café.  ensuite le" });
+    expect(hits.map((h) => h.recording.id)).toEqual(["M4A"]);
+    expect(hits[0]?.segments.map((s) => s.text)).toEqual([
+      "On parle du café.",
+      "Ensuite le budget.",
+    ]);
+  });
+
   it("skips deleted recordings unless includeDeleted, and never matches the label", () => {
     expect(client.searchRecordings({ query: "binned" }).hits).toEqual([]);
     expect(
