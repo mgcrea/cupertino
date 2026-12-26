@@ -2147,6 +2147,10 @@ struct HostCheck {
     check(
       "and the refusal names the holder it read from the lock file",
       (heldBy ?? nil)?.contains("pid \(getpid())") == true)
+    check(
+      "and it cannot be made to serve HTTP by moving its port",
+      second.moveHTTP(to: httpPorts[1]) != nil && second.httpListener == nil
+        && HTTPProbe(port: httpPorts[1]) == nil)
     second.stop()
     check(
       "stopping the second copy leaves the first copy's socket in place",
@@ -2195,6 +2199,9 @@ struct HostCheck {
       "and its HTTP listener stops with it, so only one copy serves",
       polled({ ServerHost.shared.httpListener == nil }, until: { $0 })
         && HTTPProbe(port: httpPort) == nil)
+    check(
+      "and moving the port does not bring it back",
+      ServerHost.shared.moveHTTP(to: httpPorts[1]) != nil && ServerHost.shared.httpListener == nil)
 
     // ─── stopping ───────────────────────────────────────────────────────────
 
