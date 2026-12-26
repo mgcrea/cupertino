@@ -1,6 +1,6 @@
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, extname, isAbsolute, join, sep } from "node:path";
+import { basename, dirname, extname, isAbsolute, join } from "node:path";
 
 import { PreconditionError } from "./errors.js";
 
@@ -94,33 +94,30 @@ export const mimeTypeOf = (path: string): string => TYPES[extname(path).toLowerC
  * stores out of the Mac. iCloud Drive and the File Provider folders (Dropbox,
  * Google Drive…) live under `~/Library` too and hold ordinary documents, so
  * they stay reachable.
+ *
+ * Each folder above the file is compared with `~/Library` as a directory, by
+ * device and inode, not by its spelling. One directory has several real paths
+ * on a Mac: `/System/Volumes/Data/Users/me/Library` is the same one through the
+ * firmlink, and `realpath` leaves it as it was given.
  */
 const isGatedLibraryPath = (resolved: string, home: string): boolean => {
-  const library = join(home, "Library") + sep;
-  if (!resolved.startsWith(library)) return false;
-  const inside = resolved.slice(library.length);
-  return !(inside.startsWith("Mobile Documents" + sep) || inside.startsWith("CloudStorage" + sep));
+  const library = statSync(join(home, "Library"), { bigint: true, throwIfNoEntry: false });
+  if (!library) return false;
+  let inside = resolved;
+  for (let dir = dirname(resolved); dir !== inside; dir = dirname(dir)) {
+    const at = statSync(dir, { bigint: true });
+    if (at.dev === library.dev && at.ino === library.ino) {
+      return !OWN_DOCUMENTS.has(basename(inside));
+    }
+    inside = dir;
+  }
+  return false;
 };
+
+/** The folders of `~/Library` that hold ordinary documents. */
+const OWN_DOCUMENTS = new Set(["Mobile Documents", "CloudStorage"]);
 
 const mb = (n: number): string => `${(n / 1024 / 1024).toFixed(1)} MB`;
-
-/**
- * The home directory as `realpathSync.native` spells paths under it.
- *
- * `.native`, here and for the files, because it returns the case on disk:
- * the JS `realpathSync` keeps the case it was given, and on a case-insensitive
- * volume `~/library/Messages` would then slip past a `~/Library` prefix. The file paths
- * are resolved before the ~/Library check, so the home they are compared
- * with must be too: a home reached through a symlink would otherwise never
- * prefix them, and the check would pass everything.
- */
-const resolvedHome = (home: string): string => {
-  try {
-    return realpathSync.native(home);
-  } catch {
-    return home;
-  }
-};
 
 /**
  * Read the files a fill attaches, refusing before anything is sent.
@@ -139,7 +136,7 @@ export const readUploads = (
       `${paths.length} files given; one fill attaches at most ${MAX_UPLOAD_FILES}.`,
     );
   }
-  const home = resolvedHome(opts.home ?? homedir());
+  const home = opts.home ?? homedir();
   const found = paths.map((path) => {
     if (!isAbsolute(path)) {
       throw new PreconditionError(
