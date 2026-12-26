@@ -808,7 +808,26 @@
     } else if (el.isContentEditable) {
       el.textContent = text;
     } else {
+      const before = el.value;
       setValue(el, text);
+      // A date, time or number input keeps "" in place of a value it cannot
+      // parse, without a word: the answer would be `{filled}` over a field this
+      // had just emptied.
+      if (text !== "" && el.value === "") {
+        setValue(el, before);
+        const type = String(el.type || "").toLowerCase();
+        throw new Error(
+          'Element "' +
+            id +
+            '" did not take "' +
+            text +
+            '": ' +
+            (VALUE_FORMATS[type]
+              ? "a " + type + " field takes " + VALUE_FORMATS[type] + "."
+              : "the browser discarded it as not a valid value for this field.") +
+            " What it held is unchanged.",
+        );
+      }
     }
     el.dispatchEvent(new Event("input", { bubbles: true }));
     el.dispatchEvent(new Event("change", { bubbles: true }));
@@ -816,6 +835,16 @@
       ? { filled: id, label: label(el) }
       : { filled: id, label: label(el), chose };
   }
+
+  /** What the inputs that parse their value take, whatever format they show it in. */
+  const VALUE_FORMATS = {
+    date: "YYYY-MM-DD",
+    time: "HH:MM, on a 24-hour clock",
+    "datetime-local": "YYYY-MM-DDTHH:MM",
+    month: "YYYY-MM",
+    week: "YYYY-Www, such as 2026-W05",
+    number: "a plain number, such as 1234.5",
+  };
 
   /**
    * Put files into a file field, as choosing them in the file picker does.

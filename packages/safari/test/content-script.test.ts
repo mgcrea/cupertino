@@ -702,6 +702,43 @@ describe("fill", () => {
     expect(events).toEqual(["input", "change"]);
   });
 
+  /** A date, time or number input: the browser keeps "" in place of a value it cannot parse. */
+  const parsing = (type: string, initial: string, valid: RegExp, events: string[]) => {
+    const dom = { value: initial };
+    const proto = {};
+    Object.defineProperty(proto, "value", {
+      get: () => dom.value,
+      set: (v: string) => void (dom.value = valid.test(v) ? v : ""),
+    });
+    const node: Record<string, unknown> = Object.assign(Object.create(proto) as object, {
+      ...el("input", { type }),
+      ...acting(events),
+    });
+    delete node.value;
+    dom.value = initial;
+    node.type = type;
+    return { node, dom };
+  };
+
+  it("refuses a value the field would discard, and leaves what was there", () => {
+    const events: string[] = [];
+    const date = parsing("date", "2026-01-31", /^\d{4}-\d\d-\d\d$/, events);
+    const out = runFill([date.node], "12/25/2026");
+
+    expect(out.ok).toBe(false);
+    expect(out.error).toContain("YYYY-MM-DD");
+    expect(date.dom.value).toBe("2026-01-31");
+    expect(events).toEqual([]);
+  });
+
+  it("fills one in the format it takes, and clears it when asked", () => {
+    const date = parsing("date", "2026-01-31", /^\d{4}-\d\d-\d\d$/, []);
+    expect(runFill([date.node], "2026-12-25").ok).toBe(true);
+    expect(date.dom.value).toBe("2026-12-25");
+    expect(runFill([date.node], "").ok).toBe(true);
+    expect(date.dom.value).toBe("");
+  });
+
   const select = (events: string[], options: Record<string, unknown>[]) => ({
     ...el("select", { name: "category" }),
     ...acting(events),
