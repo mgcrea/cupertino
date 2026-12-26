@@ -831,19 +831,27 @@
       setValue(el, text);
       // A date, time or number input keeps "" in place of a value it cannot
       // parse, without a word: the answer would be `{filled}` over a field this
-      // had just emptied.
-      if (text !== "" && el.value === "") {
+      // had just emptied. A colour or a slider keeps a value of its own instead.
+      const type = String(el.type || "").toLowerCase();
+      if (!tookValue(el, type, text)) {
         setValue(el, before);
-        const type = String(el.type || "").toLowerCase();
         throw new Error(
           'Element "' +
             id +
             '" did not take "' +
             text +
             '": ' +
-            (VALUE_FORMATS[type]
-              ? "a " + type + " field takes " + VALUE_FORMATS[type] + "."
-              : "the browser discarded it as not a valid value for this field.") +
+            (type === "range"
+              ? "a slider here takes a number from " +
+                (el.min || "0") +
+                " to " +
+                (el.max || "100") +
+                ", in steps of " +
+                (el.step || "1") +
+                "."
+              : VALUE_FORMATS[type]
+                ? "a " + type + " field takes " + VALUE_FORMATS[type] + "."
+                : "the browser discarded it as not a valid value for this field.") +
             " What it held is unchanged.",
         );
       }
@@ -855,6 +863,21 @@
       : { filled: id, label: label(el), chose };
   }
 
+  /**
+   * Whether the field now holds `text`, as far as the browser lets a script tell.
+   *
+   * A slider is compared as a number, since the browser writes `7.0` back as
+   * `7`. A colour is only known to be refused by the black it falls back to:
+   * browsers differ in the spellings they take, and rewrite the ones they do.
+   */
+  function tookValue(el, type, text) {
+    if (type === "range") return text.trim() !== "" && Number(text) === Number(el.value);
+    if (type === "color") {
+      return el.value !== "#000000" || /^(#000|#000000|black)$/i.test(text.trim());
+    }
+    return text === "" || el.value !== "";
+  }
+
   /** What the inputs that parse their value take, whatever format they show it in. */
   const VALUE_FORMATS = {
     date: "YYYY-MM-DD",
@@ -863,6 +886,7 @@
     month: "YYYY-MM",
     week: "YYYY-Www, such as 2026-W05",
     number: "a plain number, such as 1234.5",
+    color: "#rrggbb, such as #336699",
   };
 
   /**
