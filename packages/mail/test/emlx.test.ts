@@ -25,6 +25,9 @@ const PLIST =
   '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>flags</key><integer>1</integer></dict></plist>';
 
 /** Build the container: length prefix, exactly that many bytes, then the trailer. */
+const sizes = (path: string, rowid: number) =>
+  readEmlx(path, { maxBodyBytes: 4096, partial: true, rowid }).attachments.map((a) => a.sizeBytes);
+
 const emlx = (mime: string): Buffer => {
   const body = Buffer.from(mime, "utf8");
   return Buffer.concat([
@@ -413,6 +416,58 @@ describe("reading", () => {
     const { bytes, from } = extractAttachment(found!.path, "Real.pdf", 196_577);
     expect(from).toBe("sidecar");
     expect(bytes.length).toBe(164_156);
+  });
+
+  /*
+   * Two screenshots pasted into one mail are both "image.png". The tree keeps them
+   * apart by part number, and a lookup by name alone gave the first file to both.
+   */
+  describe("two attachments of the same name", () => {
+    const stripped = (rowid: number, onDisk: Record<string, string>): string => {
+      const shard = join(accountDir, "INBOX.mbox", "MBOX-UUID", "Data", "7", "9", "1");
+      const part = ["--M", 'Content-Type: image/png; name="image.png"', "", " "];
+      mkdirSync(join(shard, "Messages"), { recursive: true });
+      const path = join(shard, "Messages", `${rowid}.partial.emlx`);
+      writeFileSync(
+        path,
+        emlx(
+          [
+            'Content-Type: multipart/mixed; boundary="M"',
+            "",
+            "--M",
+            "Content-Type: text/plain",
+            "",
+            "Two shots.",
+            ...part,
+            ...part,
+            "--M--",
+          ].join("\r\n"),
+        ),
+      );
+      for (const [number, bytes] of Object.entries(onDisk)) {
+        const folder = join(shard, "Attachments", String(rowid), number);
+        mkdirSync(folder, { recursive: true });
+        writeFileSync(join(folder, "image.png"), bytes);
+      }
+      return path;
+    };
+
+    it("gives each its own file", () => {
+      const path = stripped(197_001, { "2": "first", "3": "the second" });
+      expect(sizes(path, 197_001)).toEqual([5, 10]);
+      expect(extractAttachment(path, "image.png", 197_001).bytes.toString()).toBe("first");
+    });
+
+    it("does not give one's file to the other, which Mail has yet to download", () => {
+      const path = stripped(197_002, { "3": "the second" });
+      expect(sizes(path, 197_002)).toEqual([null, 10]);
+      expect(() => extractAttachment(path, "image.png", 197_002)).toThrow(/not stored locally/);
+    });
+
+    it("gives neither when the folders are not the message's own part numbers", () => {
+      const path = stripped(197_003, { "3": "first", "4": "the second" });
+      expect(sizes(path, 197_003)).toEqual([null, null]);
+    });
   });
 
   it("keeps the body of a partial message and reports the stripped attachment", () => {
