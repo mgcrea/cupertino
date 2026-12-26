@@ -219,6 +219,39 @@ struct SoundCheck {
     check("that gate is allowRecording", surface.gates.first?.id == "allowRecording")
     check("recordings are confined to a root", SoundCapture.root.path.hasSuffix("/Downloads"))
 
+    // ─── the default input, borrowed and given back ─────────────────────────
+    //
+    // On a pretend default: this check must never move the real one.
+
+    nonisolated(unsafe) var input: String? = "desk"
+    var loan = SoundCapture.InputLoan(current: { input }, set: { input = $0 })
+    loan.take("airpods")
+    check("recording from a chosen microphone makes it the default", input == "airpods")
+    loan.giveBack()
+    check("and the one before it comes back when the recording ends", input == "desk")
+
+    loan.take("airpods")
+    input = "studio"
+    loan.giveBack()
+    check("but not over one somebody chose since", input == "studio")
+    input = "airpods"
+    loan.giveBack()
+    check("and it is given back once, not again later", input == "airpods")
+
+    // CoreAudio can report a change a moment after it was asked for.
+    var asked: [String] = []
+    var late = SoundCapture.InputLoan(current: { "desk" }, set: { asked.append($0) })
+    late.take("airpods")
+    late.giveBack()
+    check("a switch not reported yet is undone all the same", asked == ["airpods", "desk"])
+
+    input = "desk"
+    loan.take("desk")
+    input = "studio"
+    input = "desk"
+    loan.giveBack()
+    check("choosing the default already in use changes nothing", input == "desk")
+
     print("\n\(checks - failures)/\(checks) passed\n")
     if failures > 0 { exit(1) }
   }
