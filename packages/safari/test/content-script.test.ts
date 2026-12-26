@@ -1222,6 +1222,42 @@ describe("element ids", () => {
     expect(calls).toEqual(["France"]);
   });
 
+  /* A disabled fieldset disables what is in it, and only `:disabled` says so. */
+  it.each([
+    ["itself", { disabled: true }],
+    ["by its fieldset", { disabled: false, matches: (sel: string) => sel === ":disabled" }],
+  ])("refuses to click a button disabled %s, which the browser would ignore", (_how, off) => {
+    const clicks: string[] = [];
+    const { run } = page([
+      el(
+        "button",
+        {},
+        { innerText: "Pay", scrollIntoView: () => {}, click: () => clicks.push("Pay"), ...off },
+      ),
+    ]);
+    const listed = run({ action: "elements", limit: 10 });
+    expect(listed.data.elements).toMatchObject([{ label: "Pay", disabled: true }]);
+    const out = run({ action: "click", elementId: ids(listed)[0] });
+    expect(out.ok).toBe(false);
+    expect(out.error).toMatch(/disabled.*not clicked/);
+    expect(clicks).toEqual([]);
+  });
+
+  it("clicks a button only marked aria-disabled, and says it was marked", () => {
+    const clicks: string[] = [];
+    const { run } = page([
+      el(
+        "button",
+        { "aria-disabled": "true" },
+        { innerText: "Pay", scrollIntoView: () => {}, click: () => clicks.push("Pay") },
+      ),
+    ]);
+    const [elementId] = ids(run({ action: "elements", limit: 10 }));
+    const out = run({ action: "click", elementId });
+    expect(out.data).toMatchObject({ label: "Pay", markedDisabled: true });
+    expect(clicks).toEqual(["Pay"]);
+  });
+
   it("keeps an element's id when the page is listed again, through a different filter", () => {
     const clicks: string[] = [];
     const { run } = page([button("Sitemap URL", clicks), button("Submit", clicks)]);

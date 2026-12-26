@@ -126,11 +126,19 @@
    * Store" and "Shopify POS" are checkboxes disabled by the radio above them;
    * the enumeration showed their label links and not the boxes, so the form
    * could not be read without falling back to Accessibility. A disabled control
-   * is reported and marked instead — clicking one does nothing, which is the
-   * same thing a person gets.
+   * is reported and marked instead.
    */
   function isDisabled(el) {
-    return el.disabled === true || el.getAttribute("aria-disabled") === "true";
+    return isInert(el) || el.getAttribute("aria-disabled") === "true";
+  }
+
+  /**
+   * Disabled as the browser means it, so that a click on it does nothing: by its
+   * own attribute, or by a fieldset around it, which only `:disabled` reports.
+   * `aria-disabled` is not that. It is the page's word, and the click still lands.
+   */
+  function isInert(el) {
+    return el.disabled === true || el.matches?.(":disabled") === true;
   }
 
   /**
@@ -603,11 +611,21 @@
     // when there is one, is worth saying too: it is the page answering.
     const before = label(el);
     const k = kind(el);
+    if (isInert(el)) {
+      throw new Error(
+        'Element "' +
+          id +
+          '" is disabled on the page, so it was not clicked: the browser ' +
+          "ignores a click on it. Something else on the page has to enable it first.",
+      );
+    }
     let shown = el;
     if (k === "radio" || k === "checkbox" || k === "option") {
       shown = controlHost(el, k);
       if (!shown || isDisabled(el)) throw new Error("This choice is hidden or disabled.");
     }
+    // Read before the click, which can be what clears it.
+    const marked = isDisabled(el);
     shown.scrollIntoView({ block: "center", behavior: "instant" });
     el.click();
     const after = el.isConnected ? label(el) : before;
@@ -616,6 +634,7 @@
       label: before,
       kind: kind(el),
       ...(after !== before ? { labelAfter: after } : {}),
+      ...(marked ? { markedDisabled: true } : {}),
     };
   }
 
@@ -795,7 +814,7 @@
           ", click it.",
       );
     }
-    if (el.disabled === true) {
+    if (isInert(el)) {
       throw new Error(
         'Element "' + id + '" is disabled on the page; a person could not type in it either.',
       );
@@ -881,7 +900,7 @@
     if (!Array.isArray(files) || files.length === 0) {
       throw new Error("No files to attach.");
     }
-    if (el.disabled === true) {
+    if (isInert(el)) {
       throw new Error(
         'Element "' + id + '" is disabled on the page; a person could not attach to it either.',
       );
@@ -1070,7 +1089,7 @@
    */
   function tabOrder() {
     const candidates = Array.from(document.querySelectorAll(FOCUSABLE)).filter((el) => {
-      if (el.disabled === true) return false;
+      if (isInert(el)) return false;
       if (typeof el.tabIndex === "number" && el.tabIndex < 0) return false;
       if (el.getAttribute?.("contenteditable") === "false") return false;
       return visible(el);
