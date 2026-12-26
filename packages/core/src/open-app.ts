@@ -113,7 +113,11 @@ export const createAppOpener = (opts: AppOpenerOptions): AppOpener => {
     try {
       current = await state(bundleId);
     } catch (err) {
-      fail(`Whether it is open could not be read: ${reasonOf(err)}.`);
+      // Nothing was opened, so nothing failed to open: no cooldown, and the next call looks again.
+      throw new AppNotRunningError(
+        surface,
+        `Whether it is open could not be read: ${reasonOf(err)}.`,
+      );
     }
     const deadline = now() + OPEN_READY_MS;
     let opened = false;
