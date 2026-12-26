@@ -178,12 +178,12 @@ nonisolated enum SimulatorServer {
       read: { uri, id in readResource(uri, id: id, surface: surface, writesAllowed: writesAllowed)
       },
       call: { name, args, id in
-        let reply = call(
-          name, args: args, id: id, surface: surface, writesAllowed: writesAllowed,
-          opensApps: opensApps)
         // Any call keeps an open driving session alive — see `DrivingSession`.
-        DrivingSession.touch()
-        return reply
+        DrivingSession.during {
+          call(
+            name, args: args, id: id, surface: surface, writesAllowed: writesAllowed,
+            opensApps: opensApps)
+        }
       })
   }
 

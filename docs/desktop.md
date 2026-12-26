@@ -1854,7 +1854,7 @@ and apart from `quiet`, which stays about admission:
   admitted as background behind the person's app but recorded on the session lane. The panel is
   drawn by another process, and whether it then takes their keys has not been weighed.
 - **Reads light nothing**, as before: `ui_tree`, `find_elements`, `get_attribute`, `menu`,
-  `wait_for` and `list_windows` only renew an open session (`DrivingSession.touch`).
+  `wait_for` and `list_windows` only renew an open session (`DrivingSession.during`).
 
 **The countdown and the question.** A call that leaves the person's input alone is admitted as
 background, so it is neither counted down nor asked about, under any preference. The countdown

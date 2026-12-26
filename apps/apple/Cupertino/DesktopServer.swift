@@ -37,14 +37,15 @@ nonisolated enum DesktopServer {
         readResource(uri, id: id, surface: surface, writesAllowed: writesAllowed, scope: scope)
       },
       call: { name, args, id in
-        let reply = cancellable(name, id: id) {
-          call(
-            name, args: args, id: id, surface: surface, writesAllowed: writesAllowed, scope: scope)
-        }
         // Any call keeps an open session alive, reads included: an agent reading
         // the tree between two presses is still driving. See `DrivingSession`.
-        DrivingSession.touch()
-        return reply
+        DrivingSession.during {
+          cancellable(name, id: id) {
+            call(
+              name, args: args, id: id, surface: surface, writesAllowed: writesAllowed,
+              scope: scope)
+          }
+        }
       })
   }
 
@@ -2561,7 +2562,6 @@ nonisolated enum DesktopServer {
         guard sleepUnlessCancelled(Double(ms) / 1000) else {
           return stopped("Called off during step \(number)'s wait.")
         }
-        DrivingSession.touch()
         results.append(["step": number, "tool": tool, "waitedMs": ms])
         continue
       }
@@ -2578,14 +2578,12 @@ nonisolated enum DesktopServer {
           return stopped(
             "Called off once step \(number) had found its element, before it acted on it.")
         }
-        DrivingSession.touch()
         arguments["handle"] = resolved
         for key in ["match", "waitMs", "index"] { arguments.removeValue(forKey: key) }
       }
       let reply = call(
         "apple_desktop_\(tool)", args: arguments, id: nil, surface: surface,
         writesAllowed: writesAllowed, scope: scope)
-      DrivingSession.touch()
       let (text, isError) = toolText(reply)
       guard !isError else { return stopped(text) }
       var result: [String: Any] = [

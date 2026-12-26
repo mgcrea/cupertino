@@ -1125,6 +1125,26 @@ struct DesktopCheck {
         .reason == .idle && DrivingSession.target() == nil)
     check("a session ended by idle release lets the display sleep", !keepsDisplayAwake())
 
+    // A call can outlast the idle limit by itself: a wait, a long `type`. The
+    // wait here is short and the sweep is asked about a moment past the limit.
+    try? DrivingSession.admit(driven, settings: quiet)
+    let waited = DispatchSemaphore(value: 0)
+    Thread {
+      _ = callText("apple_desktop_run", ["steps": [["tool": "wait", "ms": 1_000]]], writes: true)
+      waited.signal()
+    }.start()
+    Thread.sleep(forTimeInterval: 0.3)
+    func pastTheLimit() -> DrivingSession.Reason? {
+      DrivingSession.sweep(
+        now: Date().addingTimeInterval(quiet.idleRelease + 1), settings: quiet)?.reason
+    }
+    check(
+      "a session is not idle while a call is still running",
+      pastTheLimit() == nil && DrivingSession.target() == driven)
+    check(
+      "and is once that call has ended and none has followed",
+      waited.wait(timeout: .now() + 5) == .success && pastTheLimit() == .idle)
+
     let client = UUID()
     Thread.current.threadDictionary[DrivingSession.connectionKey] = client
     try? DrivingSession.admit(driven, settings: quiet)
