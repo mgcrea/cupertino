@@ -1342,6 +1342,29 @@ struct HostCheck {
       check("first session spawns and answers (could not connect)", false)
     }
 
+    // Over the 1 MiB a frame may be to be kept whole. It ran and left no trace.
+    if let client = Client(handshake: wired) {
+      _ = open(client)
+      client.send(Frames.call(3, text: String(repeating: "x", count: 1_600_000)))
+      let answered = client.result(for: 3, within: 10) != nil
+      let rows = polled(
+        within: 5,
+        {
+          MainActor.assumeIsolated {
+            LogStore.shared.entries.filter {
+              $0.text == "stub_echo" && $0.arguments?.contains("too large") == true
+            }.map { $0.arguments ?? "" }
+          }
+        }, until: { !$0.isEmpty })
+      check(
+        "a call over 1 MiB is answered, and recorded with its size for arguments",
+        answered && rows == ["«1.5 MB, too large to record»"])
+      client.hangUp()
+      Thread.sleep(forTimeInterval: 0.2)
+    } else {
+      check("a call over 1 MiB is recorded (could not connect)", false)
+    }
+
     // Marked before connecting, so the lines after it are this session's whole life.
     var mark = hostLogMark()
     if let client = Client(handshake: wired) {

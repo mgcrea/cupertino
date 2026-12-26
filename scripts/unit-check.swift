@@ -377,6 +377,61 @@ struct UnitCheck {
       "and the frame after it is read whole",
       runaway.lines(Data("z\n".utf8)).first.map { String(decoding: $0, as: UTF8.self) } == "z")
 
+    // A call past the limit is dropped as a line, and used to leave no trace:
+    // it ran, and neither the Activity log nor the audit file named it. What
+    // it was is kept, read as it goes by. The name can come after the
+    // arguments, and an argument can look like one.
+    func outlined(_ frame: String, chunk: Int) -> (frames: [Data], outlines: [FrameOutline]) {
+      var splitter = FrameSplitter(limit: 64, outlining: true)
+      var frames: [Data] = []
+      let bytes = Array((frame + "\n{\"after\":1}\n").utf8)
+      for start in stride(from: 0, to: bytes.count, by: chunk) {
+        frames += splitter.lines(Data(bytes[start..<min(start + chunk, bytes.count)]))
+      }
+      return (frames, splitter.takeOutlines())
+    }
+    func read(_ outline: FrameOutline?) -> NSDictionary? {
+      outline.flatMap { try? JSONSerialization.jsonObject(with: $0.frame) as? NSDictionary }
+    }
+    let padding = String(repeating: "x", count: 200)
+    let bigCall =
+      #"{"jsonrpc":"2.0","params":{"arguments":{"body":"\"name\":\"no\" \#(padding)","deep":[{"name":"no"}]},"#
+      + #""name":"apple_notes_cr\u0065ate_note"},"method":"tools/call","id":7}"#
+    for chunk in [1, 7, 60] {
+      let big = outlined(bigCall, chunk: chunk)
+      check(
+        "a call past the limit keeps its method, id and tool, read \(chunk) byte(s) at a time",
+        big.outlines.count == 1
+          && read(big.outlines.first) == [
+            "method": "tools/call", "id": 7,
+            "params": ["name": "apple_notes_create_note", "arguments": [:] as NSDictionary],
+          ])
+      check(
+        "with its size, and the frame after it is read whole",
+        big.outlines.first?.bytes == bigCall.utf8.count
+          && big.frames.map { String(decoding: $0, as: UTF8.self) } == ["{\"after\":1}"])
+    }
+    let facade = outlined(
+      #"{"id":"a-1","method":"tools/call","params":{"name":"apple_mail_call_write_tool","#
+        + #""arguments":{"name":"apple_mail_send_message","arguments":{"name":"no","body":"\#(padding)"}}}}"#,
+      chunk: 60)
+    check(
+      "and the tool behind a dispatcher",
+      read(facade.outlines.first) == [
+        "method": "tools/call", "id": "a-1",
+        "params": [
+          "name": "apple_mail_call_write_tool", "arguments": ["name": "apple_mail_send_message"],
+        ] as NSDictionary,
+      ])
+    check(
+      "a frame that is not JSON names nothing and does not trap",
+      read(outlined("}}]]\"\\" + padding + "}{[", chunk: 60).outlines.first)
+        == ["params": ["arguments": [:] as NSDictionary] as NSDictionary])
+    check(
+      "what is recorded in place of the arguments says how large they were",
+      CallCapture.oversized(bytes: 2_621_440, mode: .arguments) == "«2.5 MB, too large to record»"
+        && CallCapture.oversized(bytes: 2_621_440, mode: .off) == nil)
+
     // `RequestObserver` collects responses only while a notice is held, and
     // skips the chunks in between. Skipping by not calling at all left a partial
     // frame behind, so the first collected chunk was glued onto a stale head and
