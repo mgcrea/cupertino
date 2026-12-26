@@ -226,6 +226,63 @@ struct AuditLogCheck {
       "a background verification sees every record queued before it, and the chain intact",
       summary.report.isIntact && summary.records == 13)
 
+    // A crash part way through a character: the last line is not a record, and
+    // the bytes are not UTF-8. Read as a string, that made the whole segment
+    // unreadable, so it vanished from Verify and Export without a word and the
+    // next record started a second chain from genesis.
+    if let torn = AuditLog.segments().last, let handle = try? FileHandle(forWritingTo: torn) {
+      relaunched.releaseSegment()
+      _ = try? handle.seekToEnd()
+      try? handle.write(contentsOf: Data(#"{"v":1,"seq":14,"text":"caf"#.utf8) + [0xC3])
+      try? handle.close()
+      let after = AuditLog()
+      after.record(
+        LogStore.Entry(
+          at: Date(), surface: "mail", level: .call, text: "apple_mail_get_message 16",
+          arguments: nil))
+      after.flush()
+      summary = AuditLog.verifyAll()
+      check("a segment cut inside a character is still read", summary.records == 14)
+      check(
+        "only the cut line is reported, and the chain carries on past it",
+        summary.report.failures.count == 1
+          && summary.report.failures.first.map { "\($0)".hasPrefix("unreadable") } == true)
+      check(
+        "the record after it goes in a new file, not onto the cut line",
+        AuditLog.segments().last.map(AuditLog.number(of:)) == AuditLog.number(of: torn) + 1)
+
+      // The same crash on the first write into a new file: nothing whole in it
+      // to carry on from, so the file before it says where the chain was.
+      after.releaseSegment()
+      let alone = AuditLog.directory.appendingPathComponent(
+        String(format: "audit-%04d.jsonl", AuditLog.number(of: torn) + 2))
+      try? Data(#"{"v":1,"seq":"#.utf8).write(to: alone)
+      let again = AuditLog()
+      again.record(
+        LogStore.Entry(
+          at: Date(), surface: "mail", level: .call, text: "apple_mail_get_message 17",
+          arguments: nil))
+      again.flush()
+      summary = AuditLog.verifyAll()
+      check(
+        "a file holding only a cut line does not restart the chain",
+        summary.records == 15 && summary.report.failures.count == 2
+          && summary.report.failures.allSatisfy { "\($0)".hasPrefix("unreadable") })
+
+      let folder = scratch.appendingPathComponent("export", isDirectory: true)
+      let exported = try? after.export(to: folder, sign: false)
+      let manifest =
+        (try? String(contentsOf: folder.appendingPathComponent("manifest.json"), encoding: .utf8))
+        ?? ""
+      let digest = (try? Data(contentsOf: torn)).map { AuditChain.digest($0) } ?? "none"
+      check(
+        "an export carries the damaged file, by the digest of its own bytes",
+        exported?.segments == AuditLog.segments().count && manifest.contains(digest)
+          && manifest.contains("\"intact\":false"))
+    } else {
+      check("a segment could be cut short", false)
+    }
+
     contentReachesDisk()
 
     print("\n\(checks - failures)/\(checks) passed\n")

@@ -452,12 +452,12 @@ final class AuditLog {
       attributes: [.posixPermissions: 0o700])
 
     guard let last = Self.segments().last,
-      let text = try? String(contentsOf: last, encoding: .utf8)
+      let file = try? Data(contentsOf: last)
     else { return }
 
     segment = Self.number(of: last)
-    segmentSize = text.utf8.count
-    let lines = text.split(separator: "\n").map(String.init)
+    segmentSize = file.count
+    let lines = AuditChain.lines(of: file)
     func link(_ line: String?) -> (seq: Int, hash: String)? {
       guard let line,
         let object = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
@@ -465,25 +465,35 @@ final class AuditLog {
       else { return nil }
       return (seq, hash)
     }
+    // The newest record that is whole, in the last segment or one before it.
+    // A cut line can be all a segment holds, when the crash came on its first
+    // write.
+    func carryOn() {
+      for url in Self.segments().reversed() {
+        guard let file = try? Data(contentsOf: url),
+          let whole = AuditChain.lines(of: file).lazy.reversed().compactMap(link).first
+        else { continue }
+        seq = whole.seq
+        head = whole.hash
+        return
+      }
+    }
     // An empty segment is undamaged: the sink creates the file before its first
     // write, and a write that failed then (a full disk) leaves it behind. It is
     // written into, carrying on from the segment before it. Restarting from
     // genesis here made the next record a broken link, on a log nothing was
     // removed from.
     if lines.isEmpty {
-      let previous = Self.segments().dropLast().last
-      let previousTail = previous.flatMap { try? String(contentsOf: $0, encoding: .utf8) }?
-        .split(separator: "\n").last.map(String.init)
-      if let carried = link(previousTail) {
-        seq = carried.seq
-        head = carried.hash
-      }
+      carryOn()
       return
     }
     guard let (lastSeq, lastHash) = link(lines.last) else {
       // A truncated final line — a crash mid-write, most likely. Start a new
       // segment rather than appending to a record that is half there: the
-      // damaged segment stays on disk and the verifier will name it.
+      // damaged segment stays on disk and the verifier will name it. The chain
+      // carries on from the last record that is whole, so that line is all it
+      // names: restarting from genesis broke the next link as well.
+      carryOn()
       segment += 1
       segmentSize = 0
       return
@@ -551,19 +561,17 @@ final class AuditLog {
   }
 
   /// Every segment on disk, oldest first, with its number and contents.
-  nonisolated private static func load() -> [(url: URL, number: Int, text: String)] {
+  nonisolated private static func load() -> [(url: URL, number: Int, file: Data)] {
     segments().compactMap { url in
-      guard let text = try? String(contentsOf: url, encoding: .utf8) else { return nil }
-      return (url, number(of: url), text)
+      guard let file = try? Data(contentsOf: url) else { return nil }
+      return (url, number(of: url), file)
     }
   }
 
   nonisolated private static func chainSegments(
-    _ loaded: [(url: URL, number: Int, text: String)]
+    _ loaded: [(url: URL, number: Int, file: Data)]
   ) -> [AuditChain.Segment] {
-    loaded.map {
-      AuditChain.Segment(number: $0.number, lines: $0.text.split(separator: "\n").map(String.init))
-    }
+    loaded.map { AuditChain.Segment(number: $0.number, lines: AuditChain.lines(of: $0.file)) }
   }
 
   /// Verify every segment in order, carrying the head across.
@@ -642,7 +650,7 @@ final class AuditLog {
       described.append(
         AuditChain.SegmentEntry(
           name: url.lastPathComponent, records: verification.reports[offset].records,
-          sha256: AuditChain.digest(segment.text)))
+          sha256: AuditChain.digest(segment.file)))
       summary.segments += 1
       summary.bytes += Self.size(of: url)
     }
