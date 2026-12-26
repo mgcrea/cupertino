@@ -431,6 +431,160 @@ nonisolated enum Changelog {
               "Settings › General › On-screen notice has a \"Distance from the edge\" slider, from 0 to 200 points. A sample card follows it as you drag. It starts at 20, where the card has always been, and the Shell card uses the same distance.",
             ]),
         ]),
+      Section(
+        name: "Changed",
+        lead: [],
+        entries: [
+          Entry(
+            ordinal: 1,
+            headline: "Removing a cookie site takes effect at once.",
+            body: [
+              "Taking a site out of Safari's Sites field reached only sessions started later, so a running one could still read its cookies. Sessions that had the site now stop. The field is saved when you press Return or leave it, not at every keystroke.",
+            ]),
+          Entry(
+            ordinal: 2,
+            headline: "Safari refuses to click a disabled button.",
+            body: [
+              "The browser ignores such a click, but the tool answered that it had clicked. A button that is only marked disabled for assistive tools is still clicked, and the answer says so.",
+            ]),
+        ]),
+      Section(
+        name: "Fixed",
+        lead: [],
+        entries: [
+          Entry(
+            ordinal: 3,
+            headline: "Two Mail attachments with the same name stay apart.",
+            body: [
+              "Rewriting a closed draft that held two files called `image.png` could attach the first one twice, then delete the original draft and lose the second. When the two cannot be told apart, the draft is left alone.",
+            ]),
+          Entry(
+            ordinal: 4,
+            headline: "Open drafts from an account you excluded stay private.",
+            body: [
+              "With `APPLE_MAIL_ACCOUNTS` set, `apple_mail_list_open_drafts` still showed every compose window. It now shows those from the accounts you allow and only counts the rest, and `apple_mail_update_draft` does not edit them.",
+            ]),
+          Entry(
+            ordinal: 5,
+            headline: "Mail reads accents and symbols in HTML messages.",
+            body: [
+              "Many came back as code, such as `&eacute;`, so a body search missed the words. One malformed code could also fail the whole read.",
+            ]),
+          Entry(
+            ordinal: 6,
+            headline: "A Mail message keeps its first paragraph.",
+            body: [
+              "Some messages have parts with no headers of their own, and their opening was taken for headers and dropped.",
+            ]),
+          Entry(
+            ordinal: 7,
+            headline: "A long Mail conversation shows its latest messages.",
+            body: [
+              "`apple_mail_get_thread` kept the oldest ones and did not say that any were missing. It now keeps the newest, and gives the total.",
+            ]),
+          Entry(
+            ordinal: 8,
+            headline: "Safari cannot upload from your Library folder by another path.",
+            body: [
+              "Files in `~/Library` were refused by the spelling of their path, and another spelling of the same folder got past.",
+            ]),
+          Entry(
+            ordinal: 9,
+            headline: "Safari's `wait_for` follows a page change.",
+            body: [
+              "Waiting for a confirmation right after a click could keep asking the page being left, and run out of time with the confirmation on screen.",
+            ]),
+          Entry(
+            ordinal: 10,
+            headline: "Safari attaches files to more upload fields.",
+            body: [
+              "Fields that accept `*/*`, `*` or `image/jpg` refused every file.",
+            ]),
+          Entry(
+            ordinal: 11,
+            headline: "Safari says when a field will not take a value.",
+            body: [
+              "A date, time, number, colour or slider field given something it cannot use went empty or took a value of its own, and the tool reported success. It now refuses, says what the field takes, and puts back what was there.",
+            ]),
+          Entry(
+            ordinal: 12,
+            headline: "Maps sees your first favorite and first Guide without a restart.",
+            body: [
+              "Saved after Cupertino had started, they were not listed.",
+            ]),
+          Entry(
+            ordinal: 13,
+            headline: "Maps adds the favorite you asked for.",
+            body: [
+              "A place that was only your Home or Work was taken for an existing favorite and not added, and one saved under your own label could be added twice.",
+            ]),
+          Entry(
+            ordinal: 14,
+            headline: "Voice Memos finds a phrase said across a pause.",
+            body: [
+              "The search looked at one stretch of speech at a time, so a phrase with a pause in it was reported as not said.",
+            ]),
+          Entry(
+            ordinal: 15,
+            headline: "Your default microphone comes back after a recording.",
+            body: [
+              "Recording from another one makes it the Mac's default input, and it stayed that way for every app. A default you change during the recording is kept.",
+            ]),
+          Entry(
+            ordinal: 16,
+            headline: "An impossible Desktop coordinate no longer quits Cupertino.",
+            body: [
+              "A click, hover, drag or scroll at a huge coordinate crashed the app and every session in it. It is refused.",
+            ]),
+          Entry(
+            ordinal: 17,
+            headline: "A long Desktop step is not cut off.",
+            body: [
+              "A wait or a long piece of typing past 45 seconds had its session ended while it ran, and the answer blamed you for pressing Stop.",
+            ]),
+          Entry(
+            ordinal: 18,
+            headline: "Desktop lists an element with a very long text.",
+            body: [
+              "A text too long for one answer hid itself and everything after it. It is now cut, with its full length given.",
+            ]),
+          Entry(
+            ordinal: 19,
+            headline: "A busy Mac no longer blocks opening an app for a minute.",
+            body: [
+              "When Cupertino could not tell whether Mail, Notes or Reminders was open, it counted that as a failed opening and refused to try again.",
+            ]),
+          Entry(
+            ordinal: 20,
+            headline: "Very large calls appear in Activity.",
+            body: [
+              "A tool call over 1 MB ran without being recorded in Activity or the audit log. It is now recorded by name and size, without its arguments.",
+            ]),
+          Entry(
+            ordinal: 21,
+            headline: "The audit log survives a write cut short.",
+            body: [
+              "A crash in the middle of a character hid the whole file from Verify and Export, and the log started over. The damaged line is now reported, and the log carries on.",
+            ]),
+          Entry(
+            ordinal: 22,
+            headline: "Claude Code's token is revoked with its last folder.",
+            body: [
+              "Removing the last folder that used it left the token valid.",
+            ]),
+          Entry(
+            ordinal: 23,
+            headline: "HTTP clients are told when a call will not be answered.",
+            body: [
+              "Quitting, moving the port or a session ending left them waiting until they timed out. They now get an error, and a call the client cancelled is closed.",
+            ]),
+          Entry(
+            ordinal: 24,
+            headline: "A second copy of Cupertino cannot take over HTTP clients.",
+            body: [
+              "Changing the port in a copy that was not serving started a second endpoint and moved your clients to it.",
+            ]),
+        ]),
     ])
 
   // swift-format-ignore

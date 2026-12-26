@@ -20,6 +20,68 @@ summary.
   a "Distance from the edge" slider, from 0 to 200 points. A sample card follows it as you drag. It
   starts at 20, where the card has always been, and the Shell card uses the same distance.
 
+### Changed
+
+- **Removing a cookie site takes effect at once.** Taking a site out of Safari's Sites field reached
+  only sessions started later, so a running one could still read its cookies. Sessions that had the
+  site now stop. The field is saved when you press Return or leave it, not at every keystroke.
+- **Safari refuses to click a disabled button.** The browser ignores such a click, but the tool
+  answered that it had clicked. A button that is only marked disabled for assistive tools is still
+  clicked, and the answer says so.
+
+### Fixed
+
+- **Two Mail attachments with the same name stay apart.** Rewriting a closed draft that held two
+  files called `image.png` could attach the first one twice, then delete the original draft and lose
+  the second. When the two cannot be told apart, the draft is left alone.
+- **Open drafts from an account you excluded stay private.** With `APPLE_MAIL_ACCOUNTS` set,
+  `apple_mail_list_open_drafts` still showed every compose window. It now shows those from the
+  accounts you allow and only counts the rest, and `apple_mail_update_draft` does not edit them.
+- **Mail reads accents and symbols in HTML messages.** Many came back as code, such as `&eacute;`,
+  so a body search missed the words. One malformed code could also fail the whole read.
+- **A Mail message keeps its first paragraph.** Some messages have parts with no headers of their
+  own, and their opening was taken for headers and dropped.
+- **A long Mail conversation shows its latest messages.** `apple_mail_get_thread` kept the oldest
+  ones and did not say that any were missing. It now keeps the newest, and gives the total.
+- **Safari cannot upload from your Library folder by another path.** Files in `~/Library` were
+  refused by the spelling of their path, and another spelling of the same folder got past.
+- **Safari's `wait_for` follows a page change.** Waiting for a confirmation right after a click could
+  keep asking the page being left, and run out of time with the confirmation on screen.
+- **Safari attaches files to more upload fields.** Fields that accept `*/*`, `*` or `image/jpg`
+  refused every file.
+- **Safari says when a field will not take a value.** A date, time, number, colour or slider field
+  given something it cannot use went empty or took a value of its own, and the tool reported
+  success. It now refuses, says what the field takes, and puts back what was there.
+- **Maps sees your first favorite and first Guide without a restart.** Saved after Cupertino had
+  started, they were not listed.
+- **Maps adds the favorite you asked for.** A place that was only your Home or Work was taken for an
+  existing favorite and not added, and one saved under your own label could be added twice.
+- **Voice Memos finds a phrase said across a pause.** The search looked at one stretch of speech at
+  a time, so a phrase with a pause in it was reported as not said.
+- **Your default microphone comes back after a recording.** Recording from another one makes it the
+  Mac's default input, and it stayed that way for every app. A default you change during the
+  recording is kept.
+- **An impossible Desktop coordinate no longer quits Cupertino.** A click, hover, drag or scroll at a
+  huge coordinate crashed the app and every session in it. It is refused.
+- **A long Desktop step is not cut off.** A wait or a long piece of typing past 45 seconds had its
+  session ended while it ran, and the answer blamed you for pressing Stop.
+- **Desktop lists an element with a very long text.** A text too long for one answer hid itself and
+  everything after it. It is now cut, with its full length given.
+- **A busy Mac no longer blocks opening an app for a minute.** When Cupertino could not tell whether
+  Mail, Notes or Reminders was open, it counted that as a failed opening and refused to try again.
+- **Very large calls appear in Activity.** A tool call over 1 MB ran without being recorded in
+  Activity or the audit log. It is now recorded by name and size, without its arguments.
+- **The audit log survives a write cut short.** A crash in the middle of a character hid the whole
+  file from Verify and Export, and the log started over. The damaged line is now reported, and the
+  log carries on.
+- **Claude Code's token is revoked with its last folder.** Removing the last folder that used it left
+  the token valid.
+- **HTTP clients are told when a call will not be answered.** Quitting, moving the port or a session
+  ending left them waiting until they timed out. They now get an error, and a call the client
+  cancelled is closed.
+- **A second copy of Cupertino cannot take over HTTP clients.** Changing the port in a copy that was
+  not serving started a second endpoint and moved your clients to it.
+
 ## [1.48.0] - 2026-12-22
 
 **Tools open the app they need.** If Mail, Notes, Reminders or the Simulator is closed, it opens
